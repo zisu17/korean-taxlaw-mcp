@@ -64,14 +64,6 @@ async def close_client() -> None:
 
 async def _post_action(action_id: str, param_data: Any, referer: str) -> dict[str, Any]:
     """``action.do`` 한 번 호출. 재시도·타임아웃·한도만 담당하고 해석은 하지 않는다."""
-    verdict = upstream_limiter.take(1)
-    if not verdict.ok:
-        raise NtsError(
-            ErrorCode.RATE_LIMITED,
-            f"요청 한도 초과: {verdict.retry_after_sec}초 후 재시도하세요.",
-            detail={"retryAfterSec": verdict.retry_after_sec},
-        )
-
     client = await get_client()
     body = {"actionId": action_id, "paramData": json.dumps(param_data, ensure_ascii=False)}
     last_error: BaseException | None = None
@@ -79,6 +71,13 @@ async def _post_action(action_id: str, param_data: Any, referer: str) -> dict[st
     for attempt in range(NTS.retries + 1):
         if attempt:
             await asyncio.sleep(NTS.retry_base_seconds * (2 ** (attempt - 1)))
+        verdict = upstream_limiter.take(1)
+        if not verdict.ok:
+            raise NtsError(
+                ErrorCode.RATE_LIMITED,
+                f"요청 한도 초과: {verdict.retry_after_sec}초 후 재시도하세요.",
+                detail={"retryAfterSec": verdict.retry_after_sec},
+            )
         try:
             response = await client.post(
                 ACTION_URL,

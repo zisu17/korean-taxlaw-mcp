@@ -92,7 +92,6 @@ async def _request(
     (실측). 이 사이트는 반복 키를 쓰지 않으므로 dict 로 충분하다 — 세목 다중 선택도
     ``taxTitleStr`` 한 필드에 ``|`` 로 이어 붙인다.
     """
-    _check_limit()
     client = await get_client()
     url = f"{OLTA_ORIGIN}{path}"
     headers = {"referer": url}
@@ -101,6 +100,7 @@ async def _request(
     for attempt in range(OLTA.retries + 1):
         if attempt:
             await asyncio.sleep(OLTA.retry_base_seconds * (2 ** (attempt - 1)))
+        _check_limit()
         try:
             response = await (
                 client.post(url, data=data, headers=headers)
