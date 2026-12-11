@@ -378,7 +378,9 @@ async def lookup_tax_document(
         "13은 일반 텍스트 query와 단일 세목만 지원하며 OR·제외어·정렬·법령/조문·날짜 필터는 지원하지 않는다. "
         "결과는 요지까지만 담은 후보 목록이며 본문은 포함하지 않는다 — 필요한 문서만 "
         "get_tax_document 로 상세 조회할 것. 공백 구분 낱말은 AND, match='any' 는 OR, "
-        "exclude 는 NOT. 문서번호를 알면 lookup_tax_document 를 쓸 것."
+        "exclude 는 NOT. 정렬 기본값은 검색어가 있으면 적합도순, 없으면 생산일자 최신순이며 "
+        "적용된 정렬은 응답의 sort 에 적힌다. 항목의 registrationDate 는 생산일자(회신일)다. "
+        "문서번호를 알면 lookup_tax_document 를 쓸 것."
     ),
 )
 @_envelope_errors
@@ -394,9 +396,16 @@ async def search_tax_interpretations(
     article: Annotated[str | None, Field(description="관련 조문(예: '제35조')")] = None,
     match: Annotated[Literal["all", "any"], Field(description="all=AND(기본), any=OR")] = "all",
     exclude: Annotated[list[str] | None, Field(description="제외할 낱말(NOT)")] = None,
-    date_from: Annotated[str | None, Field(description="등록일 시작 (YYYY-MM-DD)")] = None,
-    date_to: Annotated[str | None, Field(description="등록일 종료 (YYYY-MM-DD)")] = None,
-    sort: Annotated[Literal["latest", "oldest", "relevance"] | None, Field(description="정렬")] = None,
+    date_from: Annotated[str | None, Field(description="기간 시작 (YYYY-MM-DD). 기준은 date_basis.")] = None,
+    date_to: Annotated[str | None, Field(description="기간 종료 (YYYY-MM-DD). 기준은 date_basis.")] = None,
+    date_basis: Annotated[
+        Literal["production", "posted"],
+        Field(description="기간 기준. production(기본)=생산일자(회신일) | posted=등록일자(시스템 수록일)"),
+    ] = "production",
+    sort: Annotated[
+        Literal["latest", "oldest", "relevance", "recently_posted"] | None,
+        Field(description="relevance=적합도 | latest/oldest=생산일자 | recently_posted=최근 수록순. 생략하면 검색어가 있을 때 relevance, 없을 때 latest."),
+    ] = None,
     page: Annotated[int, Field(ge=1, description="페이지 번호(1부터)")] = 1,
     limit: Annotated[int, Field(ge=1, le=100, description="페이지 크기. 명시 요청 없이는 늘리지 말 것.")] = DEFAULT_SEARCH_LIMIT,
 ) -> str:
@@ -408,7 +417,7 @@ async def search_tax_interpretations(
     if type == "curated_issue":
         _check_special_search_filters(match=match, exclude=exclude, sort=sort,
                                       law=law, article=article)
-        if date_from or date_to:
+        if date_from or date_to or date_basis != "production":
             raise NtsError(
                 ErrorCode.INVALID_INPUT,
                 "자주찾는 쟁점별 사례(13)는 원본이 등록일 필터를 제공하지 않습니다.",
@@ -439,7 +448,7 @@ async def search_tax_interpretations(
     classes = list(INTERPRETATION_CLASSES) if type == "all" else [_INTERPRETATION_TYPE_CODE[type]]
     result = await search_documents(
         doc_classes=classes, query=merged, match=match, exclude=exclude,
-        tax_type_codes=codes, date_from=date_from, date_to=date_to,
+        tax_type_codes=codes, date_from=date_from, date_to=date_to, date_basis=date_basis,
         sort=sort, page=page, limit=limit,
     )
     if not result["items"]:
@@ -472,6 +481,10 @@ async def search_tax_interpretations(
         "11의 결정번호는 query에 넣는다. 11·14에서는 case_number exact lookup을 지원하지 않는다. "
         "결과는 본문 없는 후보 목록 — 필요한 문서만 get_tax_document 로 조회할 것. "
         "결정결과(인용·기각·국승·국패 등)와 귀속연도 필터는 05~10 에만 적용된다. "
+        "정렬 기본값은 검색어가 있으면 적합도순, 없으면 생산일자(결정·선고일) 최신순이며 응답의 "
+        "sort 에 적힌다. 항목의 registrationDate 는 결정·선고일이다. 수록은 결정일보다 1~3개월 "
+        "늦으므로 '최근 올라온 결정'은 sort='recently_posted' 로 본다. 국세청에 아직 없는 "
+        "조세심판원 결정은 korean-law-mcp(search_decisions domain='tax_tribunal')에서 찾을 것. "
         "사건번호를 알면 case_number 로 exact lookup 이 수행된다."
     ),
 )
@@ -493,9 +506,16 @@ async def search_tax_decisions(
     article: Annotated[str | None, Field(description="관련 조문")] = None,
     match: Annotated[Literal["all", "any"], Field(description="all=AND(기본), any=OR")] = "all",
     exclude: Annotated[list[str] | None, Field(description="제외할 낱말(NOT)")] = None,
-    date_from: Annotated[str | None, Field(description="등록일 시작")] = None,
-    date_to: Annotated[str | None, Field(description="등록일 종료")] = None,
-    sort: Annotated[Literal["latest", "oldest", "relevance"] | None, Field(description="정렬")] = None,
+    date_from: Annotated[str | None, Field(description="기간 시작 (YYYY-MM-DD). 기준은 date_basis.")] = None,
+    date_to: Annotated[str | None, Field(description="기간 종료 (YYYY-MM-DD). 기준은 date_basis.")] = None,
+    date_basis: Annotated[
+        Literal["production", "posted"],
+        Field(description="기간 기준. production(기본)=생산일자(결정·선고일) | posted=등록일자(시스템 수록일)"),
+    ] = "production",
+    sort: Annotated[
+        Literal["latest", "oldest", "relevance", "recently_posted"] | None,
+        Field(description="relevance=적합도 | latest/oldest=생산일자 | recently_posted=최근 수록순. 생략하면 검색어가 있을 때 relevance, 없을 때 latest."),
+    ] = None,
     page: Annotated[int, Field(ge=1)] = 1,
     limit: Annotated[int, Field(ge=1, le=100, description="페이지 크기. 명시 요청 없이는 늘리지 말 것.")] = DEFAULT_SEARCH_LIMIT,
     attachment_status: Annotated[
@@ -507,6 +527,8 @@ async def search_tax_decisions(
         raise NtsError(ErrorCode.INVALID_INPUT, "attachment_status는 audit_appeal 전용입니다.")
     if type in _SPECIAL_DECISION_TYPE_CODE:
         _check_special_search_filters(match=match, exclude=exclude, sort=sort)
+        if date_basis != "production":
+            raise NtsError(ErrorCode.INVALID_INPUT, "11·14는 date_basis 를 지원하지 않습니다.")
         if tax_type or case_number:
             raise NtsError(ErrorCode.INVALID_INPUT,
                            "11·14는 tax_type 및 case_number를 지원하지 않습니다.",
@@ -558,7 +580,7 @@ async def search_tax_decisions(
         doc_classes=classes, query=merged, match=match, exclude=exclude,
         tax_type_codes=codes, decision_result_codes=result_codes,
         attribution_year=attribution_year, date_from=date_from, date_to=date_to,
-        sort=sort, page=page, limit=limit,
+        date_basis=date_basis, sort=sort, page=page, limit=limit,
     )
     if not found["items"]:
         raise not_found(
@@ -584,6 +606,8 @@ async def search_tax_decisions(
         "국세청 문서 1건의 본문을 가져온다. ntst_dcm_id(검색 결과의 ID) 또는 document_number 로 "
         "지정한다. 본문은 절(사실관계·질의·회신·주장·판단·결론 등)로 분해되며, 절 분해가 "
         "본문을 다 담지 못할 때만 fullText 가 추가된다. 없는 절은 생략된다. "
+        "날짜: productionDate=생산일자(회신·결정·선고일), postedDate=시스템 수록일"
+        "(registrationDate 는 생산일자와 같은 값의 이전 이름). "
         "본문을 원본이 주지 않으면 DETAIL_NOT_AVAILABLE 로 알리고 본문을 생성하지 않는다."
     ),
 )

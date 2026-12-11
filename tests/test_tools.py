@@ -40,12 +40,20 @@ class Upstream:
         #: fixture 를 손봐서 돌려주고 싶을 때(본문 제거 등) 쓰는 직접 주입 경로
         self.detail_payload: dict[str, dict] = {}
         self.default_search: str | None = None
+        #: 액션 응답을 통째로 바꿔치기(다른 fixture·깨진 응답)할 때 쓴다
+        self.action_payload: dict[str, object] = {}
+
+    def searches(self) -> list[dict]:
+        """통합검색 호출만 — 정비 목록 같은 보조 호출을 빼고 센다."""
+        return [param for action_id, param in self.calls if action_id == "ASIPDI002PR01"]
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         form = dict(httpx.QueryParams(request.content.decode()))
         action_id = form["actionId"]
         param = json.loads(form["paramData"])
         self.calls.append((action_id, param))
+        if action_id in self.action_payload:
+            return httpx.Response(200, json=_envelope(action_id, self.action_payload[action_id]))
 
         if action_id == "ASIPDI002PR01":
             include = param.get("icldVcbCtl") or []

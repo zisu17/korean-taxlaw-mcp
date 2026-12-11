@@ -30,11 +30,17 @@ OR_SEPARATOR = "|"
 #: 허용되지 않는 필드명을 주면 사이트는 오류가 아니라 0건을 돌려준다
 #: (실측: ``RANK/DESC`` → total 0, status SUCCESS). 조용한 0건은 "자료 없음"으로
 #: 오해되기 딱 좋으므로 실측 검증된 토큰만 내보낸다.
-#: 검증된 필드: ``DCM_RGT_DTM``(등록일), ``FRS_RGT_DTM``(최초등록일), ``SCORE``(적합도).
+#: 검증된 필드: ``DCM_RGT_DTM``(생산일자), ``FRS_RGT_DTM``(등록일자), ``SCORE``(적합도).
+#:
+#: 필드 이름과 달리 ``DCM_RGT_DTM`` 은 사이트 화면에서 **생산일자**(회신·결정·선고일)로
+#: 표시되고, ``FRS_RGT_DTM`` 이 시스템에 올라온 **등록일자**다. 둘은 보통 1~3개월
+#: 벌어진다(실측). "최근에 나온 결정"과 "최근에 수록된 결정"은 다른 질문이므로
+#: 정렬을 따로 둔다.
 SORT: dict[str, str] = {
     "latest": "DCM_RGT_DTM/DESC",
     "oldest": "DCM_RGT_DTM/ASC",
     "relevance": "SCORE/DESC",
+    "recently_posted": "FRS_RGT_DTM/DESC",
 }
 
 _TOKEN_RE = re.compile(r'"([^"]+)"|\'([^\']+)\'|(\S+)')

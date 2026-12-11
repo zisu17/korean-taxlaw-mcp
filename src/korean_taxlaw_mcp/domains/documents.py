@@ -50,6 +50,12 @@ _ADJUDICATION_SET = _DECISION_SET | {"11", "14"}
 #: 상세 화면 경로 키. 14 는 납세자보호위원회 전용 팝업을 쓴다.
 _DETAIL_KIND = {"11": "audit_appeal", "13": "question", "14": "taxpayer_protection"}
 
+#: 날짜 기준. 사이트 화면의 이름을 그대로 쓴다.
+#:   production — 생산일자(회신·결정·선고일). 필드 ``DCM_RGT_DTM``.
+#:   posted     — 등록일자(시스템 수록일). 필드 ``FRS_RGT_DTM``.
+#: ``registration``·``firstRegistration`` 은 이전 이름이며 같은 뜻으로 받는다.
+_POSTED_BASIS = {"posted", "firstRegistration"}
+
 
 def _to_dcm_cl_cd_ctl(classes: list[str]) -> list[str]:
     """문서구분 → dcmClCdCtl 값. ``002_01`` 은 세법해석정비 계열이다."""
@@ -70,8 +76,12 @@ def _kind_for(doc_class: str) -> str:
     )
 
 
-def _row_to_summary(dcm: dict[str, Any]) -> dict[str, Any]:
+def _row_to_summary(dcm: dict[str, Any], *, with_posted_date: bool = False) -> dict[str, Any]:
     """검색 행(대문자 스네이크 필드) → 요약 문서.
+
+    ``registrationDate`` 는 이름과 달리 사이트의 **생산일자**(회신·결정·선고일)다.
+    기존 클라이언트가 문서 일자로 쓰고 있어 이름을 유지한다. 시스템 수록일
+    (``postedDate``)은 그 기준으로 정렬·필터할 때만 싣는다.
 
     검색 결과는 **후보 목록**이다 — 본문은 싣지 않고, 상수 boilerplate(source·domain)도
     항목마다 반복하지 않는다. LLM 이 후보를 고르는 데 필요한 것:
@@ -95,6 +105,7 @@ def _row_to_summary(dcm: dict[str, Any]) -> dict[str, Any]:
         or decode_or_none(DECISION_RESULT, get("NTST_DCM_DCS_CL_CD")),
         "attributionYear": get("ATTR_YR") or None,
         "registrationDate": format_date(get("NTST_DCM_RGT_DT") or get("DCM_RGT_DTM_S")),
+        "postedDate": format_date(get("FRS_RGT_DTM")) if with_posted_date else None,
         "summary": get("GIST_CNTN") or None,
         # '공개'가 기본이므로 비공개·부분공개일 때만 표시한다
         "disclosure": disclosure if disclosure and disclosure != "공개" else None,
@@ -142,7 +153,7 @@ async def search_documents(
     attribution_year: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
-    date_basis: str = "registration",
+    date_basis: str = "production",
     sort: str | None = None,
     page: int = 1,
     limit: int = 20,
@@ -170,6 +181,13 @@ async def search_documents(
     limit = min(100, max(1, limit))
     include, excluded = build_vocab(query, match, exclude)
     sort_name = sort or ("relevance" if include else "latest")
+    if sort_name not in SORT:
+        raise NtsError(
+            ErrorCode.INVALID_INPUT,
+            f"지원하지 않는 정렬입니다: {sort_name}",
+            hints=[f"사용 가능한 값: {', '.join(SORT)}"],
+        )
+    by_posted = date_basis in _POSTED_BASIS
 
     start_date = to_site_date(date_from)
     end_date = to_site_date(date_to)
@@ -189,7 +207,7 @@ async def search_documents(
     param: dict[str, Any] = {
         "startCount": page,
         "viewCount": limit,
-        "schDtBase": "FRS_RGT_DTM" if date_basis == "firstRegistration" else "DCM_RGT_DTM",
+        "schDtBase": "FRS_RGT_DTM" if by_posted else "DCM_RGT_DTM",
         "bltnStrtDt": start_date,
         "bltnEndDt": end_date,
         "collectionName": next(iter(collections)),
@@ -197,7 +215,7 @@ async def search_documents(
         "icldVcbCtl": include,
         "exclVcbCtl": excluded,
         "ntstTlawClCdList": tax_type_codes or [],
-        "sortField": SORT.get(sort_name, SORT["latest"]),
+        "sortField": SORT[sort_name],
     }
     if issuing_agency_codes:
         param["dcsThanPrdcOrgnClCtl"] = issuing_agency_codes
@@ -232,13 +250,21 @@ async def search_documents(
             counts.append({"code": code, "label": DOC_CLASS.get(code, code), "count": count})
 
     body = (payload or {}).get("body") or []
-    items = [_row_to_summary(row["dcm"]) for row in body if row.get("dcm")]
+    with_posted = by_posted or sort_name == "recently_posted"
+    items = [
+        _row_to_summary(row["dcm"], with_posted_date=with_posted)
+        for row in body if row.get("dcm")
+    ]
 
     return {
         "total": total,
         "countsByDocClass": counts,
         "page": page,
         "limit": limit,
+        # 적용된 정렬을 밝힌다 — 기본값이 검색어 유무에 따라 갈리므로(검색어 있으면
+        # 적합도순, 없으면 생산일자 최신순) 호출자가 순서의 의미를 오해하지 않게 한다.
+        "sort": sort_name,
+        "dateBasis": ("posted" if by_posted else "production") if (start_date or end_date) else None,
         # 항목별 URL 대신 템플릿 1개 — 컬렉션이 단일 종류로 강제되므로 응답 내 동일하다
         "sourceUrlTemplate": detail_url("{ntstDcmId}", _kind_for(classes[0])),
         "items": items,
@@ -329,8 +355,11 @@ async def get_document(
         "issuingAgency": decode_or_none(ISSUING_AGENCY, dvo.get("ntstDcmSrcsOrgnClCd")),
         "decisionResult": decode_or_none(DECISION_RESULT, dvo.get("ntstDcmDcsClCd")),
         "attributionYear": None if is_blank_code(dvo.get("attrYr")) else str(dvo.get("attrYr")),
+        # 사이트 화면 이름 기준: ntstDcmRgtDt=생산일자(회신·결정·선고일), frsRgtDtm=등록일자
+        # (시스템 수록일). registrationDate 는 이전부터 생산일자를 담아 온 이름이라 유지한다.
         "registrationDate": format_date(dvo.get("ntstDcmRgtDt")),
-        "productionDate": format_date(dvo.get("frsRgtDtm")),
+        "productionDate": format_date(dvo.get("ntstDcmRgtDt")),
+        "postedDate": format_date(dvo.get("frsRgtDtm")),
         "caseKind": decode_or_none(CASE_KIND, dvo.get("ntstLwsClCd")),
         "lowerCaseNumber": None
         if is_blank_code(dvo.get("ntstPrdgHpnnNoCntn"))

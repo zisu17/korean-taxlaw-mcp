@@ -512,3 +512,30 @@ async def test_special_live_pages_do_not_repeat(tool, kind, query):
         assert 0 < len(result["items"]) <= 2
         pages.append({item.get("ntstDcmId") or item["documentNumber"] for item in result["items"]})
     assert pages[0].isdisjoint(pages[1]), (kind, pages)
+
+
+# ─── 날짜 · 정렬 ───────────────────────────────────────────────────────────────
+
+async def test_production_and_posting_dates_live_are_different_orders() -> None:
+    by_decision = await search_documents(doc_classes=["08"], sort="latest", limit=10)
+    by_posting = await search_documents(doc_classes=["08"], sort="recently_posted", limit=10)
+
+    decided = [i["registrationDate"] for i in by_decision["items"]]
+    posted = [i["postedDate"] for i in by_posting["items"]]
+    assert decided == sorted(decided, reverse=True)
+    assert posted == sorted(posted, reverse=True)
+    assert by_decision["sort"] == "latest" and by_posting["sort"] == "recently_posted"
+    # 수록일은 결정일보다 앞설 수 없다
+    assert all(i["postedDate"] >= i["registrationDate"] for i in by_posting["items"])
+
+
+async def test_posted_date_filter_live() -> None:
+    recent = await search_documents(doc_classes=["08"], sort="recently_posted", limit=1)
+    newest = recent["items"][0]["postedDate"]
+
+    result = await search_documents(
+        doc_classes=["08"], date_from=newest, date_basis="posted", sort="recently_posted", limit=5
+    )
+
+    assert result["dateBasis"] == "posted"
+    assert result["items"] and all(i["postedDate"] >= newest for i in result["items"])

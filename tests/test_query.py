@@ -51,7 +51,7 @@ def test_empty_query_yields_empty_include() -> None:
 
 def test_sort_tokens_are_only_verified_fields() -> None:
     """허용되지 않는 정렬 필드는 오류가 아니라 0건을 낳는다(RANK/DESC → total 0)."""
-    assert set(SORT) == {"latest", "oldest", "relevance"}
+    assert set(SORT) == {"latest", "oldest", "relevance", "recently_posted"}
     for value in SORT.values():
         field = value.split("/")[0]
         assert field in {"DCM_RGT_DTM", "FRS_RGT_DTM", "SCORE"}
