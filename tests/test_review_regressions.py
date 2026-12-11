@@ -12,6 +12,28 @@ from korean_taxlaw_mcp.errors import ErrorCode, NtsError
 from .test_tools import call
 
 
+async def test_parse_error_does_not_cache_miss(monkeypatch):
+    payloads = iter([{}, {"top": [{"categoryMap": {"SUB_ID_CATEGORY": []}}], "body": []}])
+
+    async def post(action_id, *_):
+        return {"status": "SUCCESS", "data": {action_id: next(payloads)}}
+
+    monkeypatch.setattr(action_client, "_post_action", post)
+    for label in ("PARSE_ERROR", "NOT_FOUND"):
+        result, _ = await call("search_tax_decisions", {"query": "없는단어", "type": "tribunal"})
+        assert result == label
+
+
+async def test_olta_outage_cannot_be_cached_as_zero(monkeypatch):
+    request = AsyncMock(return_value="<html>시스템 점검 중</html>")
+    monkeypatch.setattr(olta_client, "_request", request)
+    for _ in range(2):
+        with pytest.raises(NtsError) as error:
+            await local_tax.search_local_documents(kinds=["moleg"], query="취득세")
+        assert error.value.code == ErrorCode.PARSE_ERROR
+    assert request.await_count == 2
+
+
 @pytest.mark.parametrize("source", ["nts", "olta"])
 async def test_each_retry_spends_a_token(monkeypatch, source):
     client = AsyncMock()

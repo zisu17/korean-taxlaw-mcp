@@ -23,7 +23,7 @@ from ..codes import (
     is_blank_code,
 )
 from ..config import NTS_ORIGIN
-from ..errors import ErrorCode, NtsError, not_found
+from ..errors import ErrorCode, NtsError, not_found, upstream
 from ..html_text import attach_full_text, parse_body_html, strip_highlight, truncate
 from ..model import AUTHORITY_LABEL, authority_for_doc_class
 from ..payload import drop_empty
@@ -110,6 +110,26 @@ def _row_to_summary(dcm: dict[str, Any]) -> dict[str, Any]:
     return drop_empty(out)
 
 
+def _validate_search(payload: Any, wanted: set[str], page: int, limit: int) -> None:
+    """결과가 비어 있는 응답에도 top과 body가 있다. 파싱 실패는 캐시하지 않는다."""
+    try:
+        top, rows = payload["top"], payload["body"]
+        if not isinstance(top, list) or not isinstance(rows, list):
+            raise ValueError
+        categories = top[0]["categoryMap"]["SUB_ID_CATEGORY"] if top else []
+        if not isinstance(categories, list) or (rows and not categories):
+            raise ValueError
+        if any(not c["name"] or not str(c["count"]).isdecimal() for c in categories):
+            raise ValueError
+        if any(not r["dcm"]["DOC_ID"] for r in rows):
+            raise ValueError
+        total = sum(int(c["count"]) for c in categories if c["name"] in wanted)
+        if not rows and total > (page - 1) * limit:
+            raise upstream("검색 건수와 달리 요청한 페이지에 문서가 없습니다.", page=page, total=total)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise NtsError(ErrorCode.PARSE_ERROR, "국세청 검색 결과의 분류·건수·문서 구조가 잘못되었습니다.") from exc
+
+
 async def search_documents(
     *,
     doc_classes: list[str],
@@ -186,17 +206,17 @@ async def search_documents(
     if attribution_year:
         param["prtsAttrYrCtl"] = [attribution_year]
 
+    wanted = set(_to_dcm_cl_cd_ctl(classes))
     payload = await call_action(
         SEARCH_ACTION,
         param,
         referer=f"{NTS_ORIGIN}/qt/USEQTA001M.do?ntstDcmClCd={classes[0]}",
-        ttl=TTL.SEARCH,
+        ttl=TTL.SEARCH, validate=lambda data: _validate_search(data, wanted, page, limit),
     )
 
     top = (payload or {}).get("top") or []
     category_map = (top[0].get("categoryMap") if top else None) or {}
     categories = category_map.get("SUB_ID_CATEGORY") or []
-    wanted = set(_to_dcm_cl_cd_ctl(classes))
 
     counts: list[dict[str, Any]] = []
     total = 0

@@ -36,6 +36,7 @@ from .cache import cache
 from .config import OLTA, OLTA_ORIGIN
 from .errors import ErrorCode, NtsError, upstream
 from .rate_limit import TokenBucket
+from .olta_parse import parse_total, parse_rows
 
 #: 지방세 사이트는 국세청과 별개 호스트이므로 요청 한도도 따로 센다.
 olta_limiter = TokenBucket(OLTA.rate_per_min, OLTA.rate_burst)
@@ -237,7 +238,10 @@ async def search_html(
     }
 
     async def run() -> str:
-        return await _request("POST", src.list_path, data=form)
+        html = await _request("POST", src.list_path, data=form)
+        if parse_total(html) > offset and not parse_rows(html):
+            raise NtsError(ErrorCode.PARSE_ERROR, "지방세 검색 건수에 해당하는 목록 행을 읽지 못했습니다.")
+        return html
 
     if ttl and ttl > 0:
         key = f"olta:search:{kind}:{query}:{'|'.join(tax_codes or [])}:{offset}:{date_from}:{date_to}:{doc_number_mode}"

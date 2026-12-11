@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -146,6 +147,7 @@ async def call_action(
     referer: str | None = None,
     ttl: float | None = None,
     cache_key: str | None = None,
+    validate: Callable[[Any], None] | None = None,
 ) -> Any:
     """액션 호출 + 봉투 해체.
 
@@ -156,6 +158,8 @@ async def call_action(
 
     async def run() -> Any:
         envelope = await _post_action(action_id, param_data, ref)
+        if not isinstance(envelope, dict):
+            raise NtsError(ErrorCode.PARSE_ERROR, "국세청의 응답 봉투 형식이 잘못되었습니다.")
         status = envelope.get("status")
         if status and status != "SUCCESS":
             raise upstream(
@@ -165,12 +169,16 @@ async def call_action(
                 status=status,
             )
         data = envelope.get("data") or {}
+        if not isinstance(data, dict):
+            raise NtsError(ErrorCode.PARSE_ERROR, "국세청 액션 결과가 객체가 아닙니다.")
         if action_id not in data:
             raise NtsError(
                 ErrorCode.PARSE_ERROR,
                 f"응답에 {action_id} 결과가 없습니다.",
                 detail={"actionId": action_id, "keys": list(data.keys())},
             )
+        if validate:
+            validate(data[action_id])
         return data[action_id]
 
     if ttl and ttl > 0:

@@ -20,6 +20,7 @@ from __future__ import annotations
 import html as html_module
 import re
 
+from .errors import ErrorCode, NtsError
 from .html_text import html_to_text
 
 #: 총 건수. "검색총건수 … 3,379 … 건" 사이에 마크업이 끼어 있다.
@@ -61,10 +62,10 @@ def _clean(value: str) -> str:
 
 
 def parse_total(html: str) -> int:
-    """검색 총 건수. 못 찾으면 0 — 다만 행이 있으면 호출자가 행 수로 보정한다."""
+    """원천이 명시한 0건과 점검 화면을 구분한다."""
     m = _TOTAL.search(html)
-    if not m:
-        return 0
+    if not m or not m.group(1).replace(",", "").isdigit():
+        raise NtsError(ErrorCode.PARSE_ERROR, "지방세 검색 화면에서 총 건수를 확인할 수 없습니다.")
     return int(m.group(1).replace(",", ""))
 
 
