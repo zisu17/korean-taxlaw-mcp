@@ -45,13 +45,15 @@ _SIMILAR_KEYS = ("documentType", "documentNumber", "title", "registrationDate", 
 _MAX_SEARCH_PAGES = 10
 
 
-async def _search_pages(domain: str, query: str, limit: int) -> AsyncIterator[dict[str, Any]]:
+async def _search_pages(
+    domain: str, query: str, limit: int, *, date_from: str | None = None
+) -> AsyncIterator[dict[str, Any]]:
     """유일성 판정에 쓰는 검색은 마지막 페이지까지 확인해야 한다."""
     seen: set[str] = set()
     for page in range(1, _MAX_SEARCH_PAGES + 1):
         result = await search_documents(
             doc_classes=_CLASSES[domain], query=query, match="all",
-            limit=limit, sort="relevance", page=page,
+            limit=limit, sort="relevance", page=page, date_from=date_from,
         )
         items = result["items"]
         ids = {item["ntstDcmId"] for item in items if item.get("ntstDcmId")}
@@ -78,6 +80,7 @@ async def lookup_by_document_number(
     body_limit: int | None = None,
     similar_limit: int = DEFAULT_SIMILAR_LIMIT,
     metadata_only: bool = False,
+    domains: list[str] | None = None,
 ) -> dict[str, Any]:
     """문서번호로 문서를 찾는다.
 
@@ -87,6 +90,9 @@ async def lookup_by_document_number(
 
     ``metadata_only=True`` 면 상세 조회를 생략하고 검색 요약만 돌려준다 —
     통합검색처럼 존재 확인이 목적일 때 본문 왕복과 컨텍스트를 아낀다.
+
+    ``domains`` 로 볼 영역(``interpretation``·``decision``)을 좁힐 수 있다. 번호의 종류가
+    분명한 여러 건을 한꺼번에 볼 때 원본 요청을 절반으로 줄인다.
     """
     parsed = parse_doc_number(raw)
     candidates = lookup_candidates(raw)
@@ -95,23 +101,40 @@ async def lookup_by_document_number(
     tried: list[str] = []
     searched: list[str] = []
 
-    for domain in _domain_order(raw):
+    for domain in domains or _domain_order(raw):
         searched.append(domain)
         domain_has_exact = False
         for candidate in candidates:
             tried.append(f"{domain}:{candidate}")
-            # 후보 하나라도 조회에 실패하면 부존재를 확정할 수 없다. 장애를 삼키고
-            # NOT_FOUND 로 내리면 실재하는 문서를 없다고 답하게 되므로 그대로 전파한다.
-            async for result in _search_pages(domain, candidate, limit=30):
+
+            def collect(result: dict[str, Any], domain: str = domain) -> bool:
+                hit = False
                 for item in result["items"]:
                     number = item.get("documentNumber", "")
                     if not item.get("ntstDcmId"):
                         continue
                     if is_same_doc_number(number, parsed.canonical) or is_same_doc_number(number, raw):
                         exact.setdefault(item["ntstDcmId"], (domain, item))
-                        domain_has_exact = True
+                        hit = True
                     elif number:
                         similar.setdefault(item["ntstDcmId"], item)
+                return hit
+
+            # 후보 하나라도 조회에 실패하면 부존재를 확정할 수 없다. 장애를 삼키고
+            # NOT_FOUND 로 내리면 실재하는 문서를 없다고 답하게 되므로 그대로 전파한다.
+            try:
+                async for result in _search_pages(domain, candidate, limit=30):
+                    domain_has_exact = collect(result) or domain_has_exact
+            except NtsError as exc:
+                if exc.code != ErrorCode.LOOKUP_INCOMPLETE or not (parsed.structured and parsed.year):
+                    raise
+                # 사건번호의 낱말(연도·일련번호)이 다른 문서의 귀속연도·본문에 걸려 수백 건이
+                # 잡히는 경우다(실측: 미수록 사건 "조심2026서2019" → 521건). 번호의 연도보다
+                # 먼저 생산된 문서는 그 번호일 수 없으므로 생산일자로 좁혀 끝까지 확인한다.
+                since = f"{parsed.year}-01-01"
+                tried.append(f"{domain}:{candidate} (생산일자 {since} 이후)")
+                async for result in _search_pages(domain, candidate, limit=30, date_from=since):
+                    domain_has_exact = collect(result) or domain_has_exact
 
             # 해당 검색어의 모든 페이지를 확인한 뒤 표기 변형 검색을 끝낸다.
             if domain_has_exact:
@@ -155,6 +178,10 @@ async def lookup_by_document_number(
                 include_full_text=include_full_text,
                 body_limit=body_limit,
             )
+        if document.get("idMismatch") or document.get("ntstDcmId") != selected_id:
+            raise NtsError(ErrorCode.PARSE_ERROR, "검색한 문서와 상세 응답의 ID가 다릅니다.")
+        if not metadata_only and not is_same_doc_number(item["documentNumber"], document.get("documentNumber")):
+            raise NtsError(ErrorCode.PARSE_ERROR, "검색한 문서와 상세 응답의 문서번호가 다릅니다.")
         out: dict[str, Any] = {
             "found": True,
             "exactMatch": True,
@@ -204,3 +231,71 @@ async def lookup_by_document_number(
     if similar_documents:
         out["similarDocuments"] = similar_documents
     return out
+
+
+#: 조세심판원 사건번호 머리. 국세청 수록이 결정일보다 늦으므로 대체 조회처를 안내한다.
+_TRIBUNAL_TYPES = {"조심", "국심", "심판"}
+
+
+def external_source_hint(raw: str) -> dict[str, Any] | None:
+    """국세청에서 찾지 못한 결정·판례를 다시 찾아볼 곳.
+
+    이 서버는 법제처 자료를 직접 조회하지 않는다(법령 MCP 와 기능이 겹친다).
+    대신 그쪽 도구에 그대로 넣을 수 있는 인수를 돌려준다.
+    """
+    parsed = parse_doc_number(raw)
+    if not parsed.structured:
+        return None
+    if parsed.type in _TRIBUNAL_TYPES and parsed.year and parsed.category and parsed.serial_number:
+        prefix = f"{parsed.type} {parsed.year}{parsed.category}"
+        serial = parsed.serial or str(parsed.serial_number)
+        case_number = prefix + serial
+        variants = list(dict.fromkeys([case_number, prefix + str(parsed.serial_number).zfill(4)]))
+        return {
+            "provider": "korean-law-mcp",
+            "tool": "search_decisions",
+            "arguments": {"domain": "tax_tribunal", "query": case_number},
+            **({"queryVariants": variants} if len(variants) > 1 else {}),
+            "then": "get_decision_text(domain='tax_tribunal', id=<검색 결과의 일련번호>)",
+            "reason": (
+                "청구번호 전체를 대조하고 전문은 full=true로 조회하세요. 두 원천의 수록 시점이 "
+                "다를 수 있습니다. 법제처에서 찾으면 출처를 법제처로 표기하세요."
+            ),
+        }
+    if parsed.inferred_doc_class in ("09", "10") and parsed.year and parsed.category and parsed.serial:
+        domain = "constitutional" if parsed.inferred_doc_class == "10" else "precedent"
+        return {
+            "provider": "korean-law-mcp",
+            "tool": "search_decisions",
+            # 사건번호 검색은 options.caseNumber 로 한다(실측) — query 는 판례명 검색이다
+            "arguments": {
+                "domain": domain,
+                "options": {"caseNumber": f"{parsed.year}{parsed.category}{parsed.serial}"},
+            },
+            "then": f"get_decision_text(domain='{domain}', id=<검색 결과의 일련번호>)",
+            "reason": (
+                "국세청은 세무 관련 판례 일부만 수록합니다. 법제처에도 없으면 미수록 판결일 수 "
+                "있으니 없는 판례로 단정하지 마세요."
+            ),
+        }
+    return None
+
+
+async def tribunal_coverage() -> dict[str, Any] | None:
+    """국세청에 수록된 심판청구 결정 중 가장 최근 생산일자.
+
+    '없음'의 의미를 좁혀 준다 — 이 날짜보다 뒤에 결정된 사건은 아직 수록되지 않았을
+    가능성이 크다. 확인에 실패하면 None(추정값을 만들지 않는다).
+    """
+    try:
+        latest = await search_documents(doc_classes=["08"], sort="latest", limit=1)
+    except NtsError:
+        return None
+    items = latest.get("items") or []
+    if not items or not items[0].get("registrationDate"):
+        return None
+    return {
+        "documentType": "심판청구",
+        "latestProductionDate": items[0]["registrationDate"],
+        "note": "국세법령정보시스템에 수록된 심판청구 결정의 최신 생산일자(결정일)입니다.",
+    }

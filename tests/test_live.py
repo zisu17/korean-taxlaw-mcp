@@ -514,6 +514,35 @@ async def test_special_live_pages_do_not_repeat(tool, kind, query):
     assert pages[0].isdisjoint(pages[1]), (kind, pages)
 
 
+# ─── 심판례: 표기 변형과 미수록 결정 ───────────────────────────────────────────
+
+@pytest.mark.parametrize(
+    "written", ["조심-2025-서-2155", "조심2025서2155", "조심 2025서 2155", "조심2025서02155"]
+)
+async def test_tribunal_case_number_notations_live(written: str) -> None:
+    label, data = await call("lookup_tax_document", {"document_number": written, "detail": "compact"})
+
+    assert label == "OK", data
+    assert data["document"]["documentNumber"] == "조심-2025-서-2155"
+
+
+@pytest.mark.parametrize("written", ["조심 2026중1304", "조심 2026중 1304"])
+async def test_unposted_tribunal_decision_live_is_redirected(written: str) -> None:
+    """국세청 수록은 결정일보다 늦다. 수록 전에는 다시 찾을 곳을, 수록 뒤에는 문서를 준다."""
+    label, data = await call("lookup_tax_document", {"document_number": written, "detail": "compact"})
+
+    if label == "OK":  # 그사이 수록되었다
+        assert data["document"]["documentNumber"] == "조심-2026-중-1304"
+        return
+    assert label == "NOT_FOUND", data
+    detail = data["error"]["detail"]
+    assert detail["normalizedDocumentNumber"] == "조심-2026-중-1304"
+    assert detail["alternateSource"]["arguments"] == {
+        "domain": "tax_tribunal", "query": "조심 2026중1304",
+    }
+    assert detail["coverage"]["latestProductionDate"] >= "2026-10-01"
+
+
 # ─── 날짜 · 정렬 ───────────────────────────────────────────────────────────────
 
 async def test_production_and_posting_dates_live_are_different_orders() -> None:

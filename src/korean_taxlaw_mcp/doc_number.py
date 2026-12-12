@@ -191,6 +191,23 @@ def _tokenize_compact(s: str) -> list[str] | None:
     return out
 
 
+def _split_mixed(parts: list[str]) -> list[str]:
+    """한글과 숫자가 붙은 마디를 경계에서 다시 자른다.
+
+    "조심 2026중 1304" 는 공백으로 자르면 ["조심", "2026중", "1304"] 가 되어 둘째
+    마디가 연도로 읽히지 않는다(실측: 사건번호를 띄어 쓴 입력이 구조 파싱에 실패했다).
+    괄호 마디와 쉼표로 묶인 병합 사건번호는 건드리지 않는다.
+    """
+    out: list[str] = []
+    for part in parts:
+        mixed = re.search(r"\d", part) and re.search(r"[가-힣]", part)
+        if not mixed or part.startswith("(") or "," in part:
+            out.append(part)
+            continue
+        out.extend(re.findall(r"[가-힣]+|\d+", part))
+    return out
+
+
 def parse_doc_number(raw: str | None) -> ParsedDocNumber:
     """문서번호 파싱.
 
@@ -228,17 +245,35 @@ def parse_doc_number(raw: str | None) -> ParsedDocNumber:
     if len(parts) < 3:
         return fallback()
 
+    parsed = _parse_parts(parts)
+    if parsed is None and _is_known_type(parts[0]):
+        # 첫 마디가 실제 문서 종류일 때만 다시 자른다. 조건 없이 자르면
+        # "감사원 심사청구 2025심사2038" 같은 문장이 문서번호로 둔갑한다.
+        resplit = _split_mixed(parts)
+        if resplit != parts:
+            parsed = _parse_parts(resplit)
+    return parsed or fallback()
+
+
+def _is_known_type(token: str) -> bool:
+    return token in _LAYOUT_A_TYPES or token in _LAYOUT_B_TYPES or _is_court_name(token)
+
+
+def _parse_parts(parts: list[str]) -> ParsedDocNumber | None:
+    """마디 목록 → 레이아웃 A/B. 어느 쪽에도 맞지 않으면 None."""
+    if len(parts) < 3:
+        return None
     doc_type = parts[0]
     type_known = (
         doc_type in _LAYOUT_A_TYPES or doc_type in _LAYOUT_B_TYPES or _is_court_name(doc_type)
     )
     if not type_known and not re.match(r"^[가-힣(]", doc_type):
-        return fallback()
+        return None
 
     tail = parts[-1]
     serials = [x.strip() for x in tail.split(",") if x.strip()]
     if not serials or any(not re.fullmatch(r"\d+", value) for value in serials):
-        return fallback()
+        return None
     serial = serials[0]
 
     if _is_year(parts[1]):
@@ -254,7 +289,7 @@ def parse_doc_number(raw: str | None) -> ParsedDocNumber:
         category = None
         canonical = "-".join((doc_type, agency, year, tail))
     else:
-        return fallback()
+        return None
 
     inferred = DOC_CLASS_ABBR.get(doc_type)
     if inferred is None and _is_court_name(doc_type):
@@ -327,9 +362,12 @@ def lookup_candidates(raw: str) -> list[str]:
     if parsed.structured:
         add(parsed.canonical.replace("-", ""))
         # 0 패딩 편차: 4자리로 맞춘 형태도 후보에 넣는다(조회 키일 뿐, 답이 아니다)
-        if parsed.serial and parsed.serial.isdigit() and len(parsed.serial) < 4:
-            padded = parsed.serial.zfill(4)
-            add(parsed.canonical[: -len(parsed.serial)] + padded)
+        if parsed.serial and parsed.serial.isdigit() and not parsed.extra_serials:
+            # 사이트 표기는 4자리 0 패딩이다. "119" 도 "02155" 도 그 형태로 맞춘 후보를
+            # 함께 던진다(실측: "조심2025서02155" 는 0건, "…2155" 는 정확 일치).
+            padded = parsed.serial.lstrip("0").zfill(4)
+            if padded != parsed.serial:
+                add(parsed.canonical[: -len(parsed.serial)] + padded)
     add(_fold(_HIGHLIGHT.sub("", str(raw or ""))))
     return out
 

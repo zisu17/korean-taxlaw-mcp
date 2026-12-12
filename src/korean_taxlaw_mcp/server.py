@@ -44,7 +44,7 @@ from .domains.local_tax import (
     resolve_tax_codes as resolve_local_tax_codes,
     search_local_documents,
 )
-from .domains.lookup import lookup_by_document_number
+from .domains.lookup import external_source_hint, lookup_by_document_number, tribunal_coverage
 from .domains.special import (
     ATTACHMENT_STORAGE_GAP_DETECTED_ON,
     ATTACHMENT_STORAGE_GAP_MEASURED,
@@ -306,6 +306,7 @@ async def _run_special_search(
         "동일 번호가 여러 건이면 context_query로 주제를 구분하며, 확정할 수 없으면 "
         "AMBIGUOUS_DOCUMENT_NUMBER를 반환한다. "
         "없으면 NOT_FOUND — similarDocuments 는 번호가 일부 겹치는 별개 문서이며 정답이 아니다. "
+        "조세심판원 결정을 찾지 못하면 alternateSource 에 법제처 재조회 인수를 준다. "
         "문서번호를 아는 경우 검색 대신 항상 이 도구를 먼저 쓸 것."
     ),
 )
@@ -341,6 +342,13 @@ async def lookup_tax_document(
     if outcome.get("ambiguous"):
         raise _ambiguous_document_number(document_number, outcome)
 
+    # 찾지 못한 이유를 좁힌다: 정비 목록에만 남은 해석인지, 아직 수록되지 않은 결정인지.
+    alternate = external_source_hint(document_number)
+    coverage = (
+        await tribunal_coverage()
+        if alternate and alternate["arguments"].get("domain") == "tax_tribunal"
+        else None
+    )
     raise NtsError(
         ErrorCode.NOT_FOUND,
         f"문서번호 '{document_number}' 와 정확히 일치하는 문서를 "
@@ -354,6 +362,14 @@ async def lookup_tax_document(
                 if outcome.get("similarDocuments")
                 else []
             ),
+            *(
+                [
+                    "국세청에 없다고 결정이 없는 것은 아닙니다. alternateSource 의 도구·인수로 "
+                    "법제처 자료를 확인하세요."
+                ]
+                if alternate
+                else []
+            ),
         ],
         detail={
             "normalizedDocumentNumber": outcome["normalizedDocumentNumber"],
@@ -362,6 +378,8 @@ async def lookup_tax_document(
             "similarDocuments": outcome.get("similarDocuments", []),
             "triedQueries": outcome["triedQueries"],
             "searchedDomains": outcome["searchedDomains"],
+            **({"alternateSource": alternate} if alternate else {}),
+            **({"coverage": coverage} if coverage else {}),
         },
     )
 

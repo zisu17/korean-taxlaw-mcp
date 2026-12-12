@@ -28,6 +28,132 @@ from .test_tools import call, upstream  # noqa: F401 — upstream 은 pytest fix
 pytestmark = requires_fixtures
 
 
+# ─── 사건번호 표기 ────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize(
+    "written",
+    ["조심 2026중1304", "조심2026중1304", "조심 2026중 1304", "조심 2026 중 1304", "조심-2026-중-1304"],
+)
+def test_case_number_spacing_variants_are_one_number(written: str) -> None:
+    parsed = parse_doc_number(written)
+    assert parsed.structured is True
+    assert parsed.canonical == "조심-2026-중-1304"
+    assert is_same_doc_number(written, "조심-2026-중-1304")
+
+
+def test_zero_padded_serial_is_searched_in_the_site_notation() -> None:
+    """사이트는 '조심2025서02155' 로는 0건, '조심-2025-서-2155' 로는 찾는다(실측)."""
+    assert "조심-2025-서-2155" in lookup_candidates("조심2025서02155")
+    assert is_same_doc_number("조심2025서02155", "조심-2025-서-2155")
+    assert not is_same_doc_number("조심2025서02155", "조심-2025-서-2156")
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    ["감사원 심사청구 2025심사2038", "감사원 심사청구 2011감심200", "양도소득세 2024년 귀속 1세대1주택"],
+)
+def test_free_text_is_not_mistaken_for_a_document_number(sentence: str) -> None:
+    """숫자와 한글이 붙은 낱말을 쪼개는 보정은 알려진 문서 종류로 시작할 때만 한다."""
+    assert parse_doc_number(sentence).structured is False
+
+
+@pytest.mark.parametrize("legacy", ["서면인터넷방문상담4팀-1114", "소득46011-123", "법인46012-1784"])
+def test_legacy_numbers_keep_their_shape(legacy: str) -> None:
+    assert parse_doc_number(legacy).structured is False
+
+
+# ─── 후보가 너무 많은 사건번호 ────────────────────────────────────────────────
+
+async def test_overflowing_candidates_are_narrowed_by_production_date(monkeypatch) -> None:
+    """사건번호의 낱말이 다른 문서 수백 건에 걸리면(실측 521건) 번호의 연도 이후로 좁혀
+    끝까지 확인한다 — 그 번호의 문서는 그 연도보다 먼저 생산될 수 없다."""
+    calls: list[dict] = []
+    target = {"ntstDcmId": "200000000000000001", "documentNumber": "조심-2026-서-2019", "title": "t"}
+
+    async def fake_search(**kwargs):
+        calls.append(kwargs)
+        if kwargs.get("date_from"):
+            return {"total": 1, "items": [target]}
+        page = kwargs["page"]
+        items = [
+            {"ntstDcmId": f"1{page:02d}{n:03d}", "documentNumber": f"조심-2019-서-{page}{n:03d}", "title": "x"}
+            for n in range(30)
+        ]
+        return {"total": 521, "items": items}
+
+    monkeypatch.setattr(lookup, "search_documents", fake_search)
+
+    outcome = await lookup.lookup_by_document_number(
+        "조심2026서2019", metadata_only=True, domains=["decision"]
+    )
+
+    assert outcome["found"] is True
+    assert outcome["document"]["ntstDcmId"] == target["ntstDcmId"]
+    narrowed = [c for c in calls if c.get("date_from")]
+    assert narrowed and all(c["date_from"] == "2026-01-01" for c in narrowed)
+
+
+async def test_still_overflowing_lookup_is_reported_as_incomplete(monkeypatch) -> None:
+    async def always_many(**kwargs):
+        page = kwargs["page"]
+        return {
+            "total": 5000,
+            "items": [
+                {"ntstDcmId": f"{page:02d}{n:03d}", "documentNumber": f"조심-2026-서-{page}{n:03d}", "title": "x"}
+                for n in range(30)
+            ],
+        }
+
+    monkeypatch.setattr(lookup, "search_documents", always_many)
+
+    with pytest.raises(NtsError) as raised:
+        await lookup.lookup_by_document_number("조심2026서2019", metadata_only=True, domains=["decision"])
+    assert raised.value.code == ErrorCode.LOOKUP_INCOMPLETE  # '없음'으로 바꾸지 않는다
+
+
+# ─── 미수록 결정 안내 ─────────────────────────────────────────────────────────
+
+async def test_missing_tribunal_decision_carries_a_ready_to_use_follow_up(upstream) -> None:
+    upstream.search_by_query[""] = "search_tribunal"
+
+    label, data = await call("lookup_tax_document", {"document_number": "조심 2026중 1304"})
+
+    assert label == "NOT_FOUND"
+    detail = data["error"]["detail"]
+    assert detail["normalizedDocumentNumber"] == "조심-2026-중-1304"
+    assert detail["alternateSource"] == {
+        "provider": "korean-law-mcp",
+        "tool": "search_decisions",
+        "arguments": {"domain": "tax_tribunal", "query": "조심 2026중1304"},
+        "then": "get_decision_text(domain='tax_tribunal', id=<검색 결과의 일련번호>)",
+        "reason": detail["alternateSource"]["reason"],
+    }
+    assert "출처를 법제처로 표기" in detail["alternateSource"]["reason"]
+    # '없음'의 범위: 국세청이 어디까지 수록했는지
+    assert detail["coverage"]["latestProductionDate"]
+    assert any("alternateSource" in hint for hint in data["error"]["hints"])
+
+
+def test_missing_court_case_uses_the_case_number_option() -> None:
+    hint = lookup.external_source_hint("대법원 2025두35102")
+    assert hint["arguments"] == {"domain": "precedent", "options": {"caseNumber": "2025두35102"}}
+    assert lookup.external_source_hint("헌재 2019헌바107")["arguments"]["domain"] == "constitutional"
+
+
+@pytest.mark.parametrize("number", ["서면-2099-법인-9999", "재산세과-200", "양도소득세 비과세"])
+def test_rulings_have_no_alternate_source(number: str) -> None:
+    """국세청 예규의 원천은 국세청이다. 다른 곳을 가리키지 않는다."""
+    assert lookup.external_source_hint(number) is None
+
+
+async def test_coverage_is_omitted_when_it_cannot_be_measured(monkeypatch) -> None:
+    async def fail(**_kwargs):
+        raise NtsError(ErrorCode.TIMEOUT, "timeout")
+
+    monkeypatch.setattr(lookup, "search_documents", fail)
+    assert await lookup.tribunal_coverage() is None
+
+
 # ─── 날짜 · 정렬 ──────────────────────────────────────────────────────────────
 
 async def test_default_sort_depends_on_whether_there_is_a_query(upstream) -> None:
