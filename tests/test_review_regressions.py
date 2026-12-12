@@ -80,3 +80,14 @@ async def test_unified_miss_keeps_coverage_and_followup(monkeypatch):
     detail = result["error"]["detail"]
     assert detail["coverage"] == coverage and detail["exactMatch"] is False
     assert detail["alternateSource"]["arguments"]["query"] == "조심 2026중1304"
+
+
+async def test_out_of_range_page_is_not_an_empty_search(monkeypatch):
+    from korean_taxlaw_mcp import server
+
+    counts = {"total": 6548, "page": 67, "limit": 100}
+    monkeypatch.setattr(server, "search_documents", AsyncMock(return_value={**counts, "items": []}))
+    label, result = await call("search_tax_decisions", {"query": "명의신탁", "page": 67, "limit": 100})
+    assert label == "NOT_FOUND"
+    assert result["error"]["detail"] == counts
+    assert "페이지" in result["guardrail"]

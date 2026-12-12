@@ -157,6 +157,15 @@ def _envelope_errors(fn):
     return wrapper
 
 
+def _check_page(result: dict[str, Any]) -> None:
+    if not result.get("items") and result.get("total", 0) > 0:
+        raise not_found(
+            f"전체 {result['total']}건 중 {result['page']}쪽은 조회 범위를 벗어났습니다.",
+            ["page 또는 limit을 줄여 조회하세요."],
+            total=result["total"], page=result["page"], limit=result["limit"],
+        )
+
+
 def _resolve_tax_types(value: str | list[str] | None) -> tuple[list[str], list[str]]:
     """세목 입력(이름·별칭·코드) → 코드 목록. 못 알아본 값은 조용히 버리지 않고 알린다."""
     if not value:
@@ -258,6 +267,7 @@ async def _run_special_search(
         page=page,
         limit=limit,
     )
+    _check_page(result)
     if not result["items"]:
         raise not_found(
             f"{result['documentType']} 검색 결과가 없습니다 (query={query!r}).",
@@ -469,6 +479,7 @@ async def search_tax_interpretations(
         tax_type_codes=codes, date_from=date_from, date_to=date_to, date_basis=date_basis,
         sort=sort, page=page, limit=limit,
     )
+    _check_page(result)
     if not result["items"]:
         raise not_found(
             f"세법해석례 검색 결과가 없습니다 (query={merged!r}).",
@@ -600,6 +611,7 @@ async def search_tax_decisions(
         attribution_year=attribution_year, date_from=date_from, date_to=date_to,
         date_basis=date_basis, sort=sort, page=page, limit=limit,
     )
+    _check_page(found)
     if not found["items"]:
         raise not_found(
             f"판례·결정례 검색 결과가 없습니다 (query={merged!r}).",
@@ -782,6 +794,7 @@ async def search_tax_forms(
     limit: Annotated[int, Field(ge=1, le=100)] = DEFAULT_SEARCH_LIMIT,
 ) -> str:
     result = await search_forms(query=query, law_name=law_name, page=page, limit=limit)
+    _check_page(result)
     if not result["items"]:
         raise not_found("서식 검색 결과가 없습니다.", ["서식명 일부만 넣어 보세요(예: '상속세', '증여')."])
     return _ok({"domain": "form", **result})
@@ -1027,6 +1040,7 @@ async def search_local_tax_interpretations(
         kinds=kinds, query=query, tax_type_codes=codes,
         date_from=date_from, date_to=date_to, page=page, limit=limit,
     )
+    _check_page(result)
     if not result["items"]:
         raise not_found(
             f"지방세 유권해석 검색 결과가 없습니다 (query={query!r}).",
@@ -1078,6 +1092,7 @@ async def search_local_tax_decisions(
         kinds=kinds, query=query, tax_type_codes=codes,
         date_from=date_from, date_to=date_to, page=page, limit=limit,
     )
+    _check_page(result)
     if not result["items"]:
         raise not_found(
             f"지방세 판례·결정례 검색 결과가 없습니다 (query={query!r}).",

@@ -85,7 +85,10 @@ class NtsError(Exception):
             error["hints"] = self.hints
         if self.detail:
             error["detail"] = self.detail
-        return {"ok": False, "error": error, "guardrail": GUARDRAIL[self.code]}
+        guardrail = GUARDRAIL[self.code]
+        if self.code == ErrorCode.NOT_FOUND and self.detail and self.detail.get("total") and "page" in self.detail:
+            guardrail = "검색 결과가 있습니다. 전체 건수와 페이지 크기를 확인해 범위 안의 페이지를 요청하세요."
+        return {"ok": False, "error": error, "guardrail": guardrail}
 
 
 def not_found(message: str, hints: list[str] | None = None, **detail: Any) -> NtsError:
