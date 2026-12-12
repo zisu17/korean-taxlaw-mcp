@@ -34,6 +34,18 @@ async def test_olta_outage_cannot_be_cached_as_zero(monkeypatch):
     assert request.await_count == 2
 
 
+async def test_empty_html_preserves_attachment_metadata(monkeypatch):
+    uid, fid = "200000000000000001", "300000000000000001"
+    doc = {"dcmDVO": {"ntstDcmId": uid, "ntstDcmClCd": "08", "fleId": fid},
+           "dcmHwpEditorDVOList": [{"dcmFleTy": "html", "dcmFleByte": "<p>&nbsp;</p>"}]}
+    files = [{"fleId": fid, "fleSn": "123", "fleXsnNm": "hwp", "fleSz": 42}]
+    monkeypatch.setattr(documents, "call_action", AsyncMock(side_effect=[doc, files]))
+    result = await documents.get_document(uid)
+    assert result["bodyUnavailable"]
+    assert result["attachments"][0]["availabilityCheck"] == "metadata_only"
+    assert result["attachments"][0]["downloadUrl"].endswith(f"fleId={fid}&fleSn=123")
+
+
 @pytest.mark.parametrize("source", ["nts", "olta"])
 async def test_each_retry_spends_a_token(monkeypatch, source):
     client = AsyncMock()

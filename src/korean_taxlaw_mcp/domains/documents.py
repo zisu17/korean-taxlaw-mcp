@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..action_client import call_action, detail_url
@@ -24,6 +25,7 @@ from ..codes import (
 )
 from ..config import NTS_ORIGIN
 from ..errors import ErrorCode, NtsError, not_found, upstream
+from .special import FILE_INFO_ACTION, attachment_url
 from ..html_text import attach_full_text, parse_body_html, strip_highlight, truncate
 from ..model import AUTHORITY_LABEL, authority_for_doc_class
 from ..payload import drop_empty
@@ -49,6 +51,9 @@ _ADJUDICATION_SET = _DECISION_SET | {"11", "14"}
 
 #: 상세 화면 경로 키. 14 는 납세자보호위원회 전용 팝업을 쓴다.
 _DETAIL_KIND = {"11": "audit_appeal", "13": "question", "14": "taxpayer_protection"}
+
+#: 결정례의 회신 필드에 들어 있는 상수 문구. 본문은 붙임(HWP→HTML 변환본)에 있다.
+_SEE_ATTACHMENT = re.compile(r"^\s*(결정|회신|답변)?\s*내용은\s*붙임(과|\s*내용과)?\s*같(습니다|음)\.?\s*$")
 
 #: 날짜 기준. 사이트 화면의 이름을 그대로 쓴다.
 #:   production — 생산일자(회신·결정·선고일). 필드 ``DCM_RGT_DTM``.
@@ -271,6 +276,29 @@ async def search_documents(
     }
 
 
+async def _attachment_links(file_id: str) -> dict[str, Any]:
+    """상세 HTML이 없는 문서만 공개 파일 목록을 확인한다. 파일 본문은 받지 않는다."""
+    try:
+        rows = await call_action(FILE_INFO_ACTION, {"fleId": file_id}, ttl=TTL.STATIC)
+    except NtsError as exc:
+        return {"attachmentError": str(exc.code)}
+    files = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or str(row.get("fleId") or file_id) != file_id:
+            continue
+        serial = str(row.get("fleSn", ""))
+        if not serial.isdigit():
+            continue
+        name = str(row.get("orcFleNm") or "").strip()
+        ext = str(row.get("fleXsnNm") or "").strip()
+        files.append(drop_empty({
+            "fleId": file_id, "fleSn": serial, "downloadUrl": attachment_url(file_id, serial),
+            "fileName": f"{name}.{ext}" if name and ext else name, "format": ext,
+            "sizeBytes": row.get("fleSz"), "availabilityCheck": "metadata_only",
+        }))
+    return {"attachments": files} if files else {"attachmentError": "metadata_unavailable"}
+
+
 async def get_document(
     ntst_dcm_id: str, *, include_full_text: bool = True, body_limit: int | None = None
 ) -> dict[str, Any]:
@@ -294,13 +322,19 @@ async def get_document(
         ttl=TTL.DETAIL,
     )
 
-    dvo = (payload or {}).get("dcmDVO")
+    if not isinstance(payload, dict) or "dcmDVO" not in payload:
+        raise NtsError(ErrorCode.PARSE_ERROR, "국세청 상세 응답에서 문서 정보를 찾지 못했습니다.")
+    dvo = payload["dcmDVO"]
+    if dvo is not None and not isinstance(dvo, dict):
+        raise NtsError(ErrorCode.PARSE_ERROR, "국세청 상세 문서 형식을 확인하지 못했습니다.")
     if not dvo or not dvo.get("ntstDcmId"):
         raise not_found(
             f"ntstDcmId {doc_id} 에 해당하는 문서를 국세법령정보시스템에서 찾지 못했습니다.",
             ["ntstDcmId 가 검색 결과에서 가져온 값인지 확인하세요."],
         )
 
+    requested_id = doc_id
+    doc_id = str(dvo["ntstDcmId"])
     doc_class = str(dvo.get("ntstDcmClCd") or "").strip()
     kind = _kind_for(doc_class)
     document_number = strip_highlight(dvo.get("ntstDcmDscmCntn") or dvo.get("dsbdHpnnNo") or "")
@@ -308,11 +342,18 @@ async def get_document(
 
     # 본문: HWP 원본을 HTML 로 변환해둔 항목
     hwp_list = (payload or {}).get("dcmHwpEditorDVOList") or []
+    if not isinstance(hwp_list, list) or any(not isinstance(row, dict) for row in hwp_list):
+        raise NtsError(ErrorCode.PARSE_ERROR, "국세청 상세 본문 목록 형식이 잘못되었습니다.")
     html_part = next(
         (x for x in hwp_list if str(x.get("dcmFleTy", "")).lower() == "html"), None
     )
     raw_html = html_part.get("dcmFleByte") if html_part else None
     parsed = parse_body_html(raw_html) if isinstance(raw_html, str) and raw_html else None
+    if parsed and (not parsed.text.strip() or re.fullmatch(
+        r"(?:결정\s*내용은\s*)?(?:붙임|첨부|별첨)(?:\s*파일)?(?:과\s*같습니다|을?\s*참조|과\s*같음)?[.。]?",
+        parsed.text.strip(),
+    )):
+        parsed = None
     sections = parsed.sections if parsed else {}
 
     related_laws = list(
@@ -344,6 +385,10 @@ async def get_document(
     gist_text = gist.strip() if isinstance(gist, str) and gist.strip() else None
     answer = dvo.get("ntstDcmCntn")
     answer_text = cut(answer.strip()) if isinstance(answer, str) and answer.strip() else None
+    # 결정례는 이 필드에 "결정 내용은 붙임과 같습니다." 만 온다(실측). 본문이 따로
+    # 확보됐으면 회신처럼 보이는 상수 문구를 싣지 않는다.
+    if answer_text and parsed and _SEE_ATTACHMENT.match(answer_text):
+        answer_text = None
 
     level = authority_for_doc_class(doc_class)
     detail: dict[str, Any] = {
@@ -375,6 +420,7 @@ async def get_document(
         "authorityNote": AUTHORITY_LABEL[level],
         "ntstDcmId": doc_id,
         "sourceUrl": url,
+        **({"requestedId": requested_id, "idMismatch": True} if doc_id != requested_id else {}),
     }
 
     # 파서가 인식한 절을 **전부** 응답에 싣는다. 절 이름을 여기서 다시 열거하면
@@ -390,8 +436,12 @@ async def get_document(
 
     if not parsed:
         detail["bodyUnavailable"] = True
+        fid = str(dvo.get("fleId") or "").strip()
+        if fid.isdigit():
+            detail["attachmentFileId"] = fid
+            detail.update(await _attachment_links(fid))
         detail["bodyUnavailableReason"] = (
-            "국세법령정보시스템이 이 문서의 본문(HTML)을 제공하지 않았습니다. "
+            "사용 가능한 HTML 본문이 없습니다. 첨부 정보가 있으면 해당 파일을 확인하세요. "
             "메타데이터만 확인된 상태이며, 본문은 sourceUrl 원문에서 확인해야 합니다."
         )
 
