@@ -819,6 +819,7 @@ async def search_taxlaw(
     # 난다 — '상속 공동상속주택' 은 308 로 추정되지만 정작 맞는 예규는 307 로 분류돼 있다.
     search_query = hint.content_query or query
 
+    missing_number: dict[str, Any] = {}
     # 문서번호가 섞여 있으면 exact lookup 이 최우선이다. 여기서는 존재 확인과 요약이
     # 목적이므로 본문 상세 조회는 생략한다(필요하면 get_tax_document 로 이어서 조회).
     if hint.document_number or looks_like_document_number(query):
@@ -837,6 +838,15 @@ async def search_taxlaw(
             })
         if outcome.get("ambiguous"):
             raise _ambiguous_document_number(hint.document_number or query.strip(), outcome)
+
+        number = hint.document_number or query.strip()
+        alternate = external_source_hint(number)
+        if alternate:
+            missing_number = {"exactMatch": False, "alternateSource": alternate}
+            if alternate["arguments"].get("domain") == "tax_tribunal":
+                coverage = await tribunal_coverage()
+                if coverage:
+                    missing_number["coverage"] = coverage
 
     special_types = {
         "interpretation": _SPECIAL_INTERPRETATION_TYPE_CODE,
@@ -913,7 +923,7 @@ async def search_taxlaw(
         raise NtsError(
             ErrorCode.UPSTREAM_ERROR,
             f"'{query}' 통합검색 중 하나 이상의 조회 영역이 실패했습니다.",
-            detail={"partialErrors": errors, "domainsSearched": targets},
+            detail={"partialErrors": errors, "domainsSearched": targets, **missing_number},
         )
 
     if not any(has_hit(v) for v in results.values()):
@@ -923,6 +933,7 @@ async def search_taxlaw(
                 "키워드를 줄이세요 — 공백 구분 낱말은 AND 조건입니다.",
                 "영역을 domains 로 직접 지정해 보세요.",
             ],
+            **missing_number,
         )
 
     # routing 근거·긴 안내문은 payload 에 싣지 않는다 — 검색어 변환 결과(searchQuery)와
@@ -932,6 +943,7 @@ async def search_taxlaw(
         "searchQuery": search_query,
         "domainsSearched": targets,
         "results": results,
+        **missing_number,
     }
     if codes:
         payload["taxTypeFilterApplied"] = codes

@@ -65,3 +65,18 @@ async def test_each_retry_spends_a_token(monkeypatch, source):
         await request
     assert error.value.code == ErrorCode.TIMEOUT
     assert charge.call_count == client.post.await_count > 1
+
+
+async def test_unified_miss_keeps_coverage_and_followup(monkeypatch):
+    from korean_taxlaw_mcp import server
+
+    missing = AsyncMock(return_value={"found": False})
+    monkeypatch.setattr(server, "lookup_by_document_number", missing)
+    monkeypatch.setattr(server, "search_documents", AsyncMock(return_value={"total": 0, "items": []}))
+    coverage = {"latestProductionDate": "2026-11-01"}
+    monkeypatch.setattr(server, "tribunal_coverage", AsyncMock(return_value=coverage))
+    label, result = await call("search_taxlaw", {"query": "조심 2026중1304"})
+    assert label == "NOT_FOUND"
+    detail = result["error"]["detail"]
+    assert detail["coverage"] == coverage and detail["exactMatch"] is False
+    assert detail["alternateSource"]["arguments"]["query"] == "조심 2026중1304"
