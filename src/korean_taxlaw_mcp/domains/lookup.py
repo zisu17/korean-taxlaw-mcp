@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal
 
 from ..action_client import detail_url
 from ..codes import collection_for
@@ -20,6 +20,7 @@ from ..config import DEFAULT_SIMILAR_LIMIT
 from ..errors import ErrorCode, NtsError, upstream
 from ..payload import slim
 from ..doc_number import is_same_doc_number, lookup_candidates, parse_doc_number
+from . import maintenance
 from .documents import DECISION_CLASSES, INTERPRETATION_CLASSES, get_document, search_documents
 
 _CLASSES: dict[str, list[str]] = {
@@ -81,6 +82,7 @@ async def lookup_by_document_number(
     similar_limit: int = DEFAULT_SIMILAR_LIMIT,
     metadata_only: bool = False,
     domains: list[str] | None = None,
+    maintenance_candidates: Literal["all", "if_unique", "skip"] = "skip",
 ) -> dict[str, Any]:
     """문서번호로 문서를 찾는다.
 
@@ -145,6 +147,39 @@ async def lookup_by_document_number(
         if domain_has_exact:
             break
 
+    # 부서-일련번호는 해마다 재사용된다. 삭제 문서가 검색에서 빠져도
+    # 같은 번호의 다른 해 문서 하나만으로 유일성을 확정하지 않는다.
+    flags: dict[str, Any] = {}
+    check_history = not parsed.year and any(d == "interpretation" for d, _ in exact.values())
+    # 통합검색에서 이미 중복인 번호는 즉시 후보를 반환한다. 날짜 대조는 정비 이력도 조회한다.
+    merge = (not metadata_only or maintenance_candidates == "all"
+             or (maintenance_candidates == "if_unique" and (len(exact) == 1 or context_query)))
+    if check_history and not merge:
+        flags["maintenanceListChecked"] = False
+    elif check_history:
+        index, _ = await maintenance.try_index()
+        if index is None or index.stale or index.incomplete:
+            flags["maintenanceListChecked"] = False
+        if index is not None:
+            # 검색 자체가 중복일 때는 검색 후보 수와 별도로 정비 목록에서만 찾은
+            # 문서를 알린다. 인용 검증에서는 두 집합을 합쳐 날짜로 좁힌다.
+            separate = len(exact) > 1 and maintenance_candidates != "all"
+            additional = []
+            for case in maintenance.find_document_ids(index, raw):
+                uid = case.get("ntstDcmId")
+                if not uid or uid in exact:
+                    continue
+                extra = {
+                    "documentNumber": case["documentNumber"], "ntstDcmId": uid,
+                    "registrationDate": case.get("date"), "sourceUrl": detail_url(uid, "question"),
+                }
+                if separate:
+                    additional.append(extra)
+                else:
+                    exact[uid] = ("interpretation", extra)
+            if additional:
+                flags.update(maintenanceCandidates=additional, totalCandidateCount=len(exact) + len(additional))
+
     selected_id: str | None = next(iter(exact)) if len(exact) == 1 else None
     resolved_by_context = False
 
@@ -187,6 +222,7 @@ async def lookup_by_document_number(
             "exactMatch": True,
             "domain": domain,
             "document": document,
+            **flags,
         }
         if resolved_by_context:
             out["resolvedBy"] = "document_number_and_context"
@@ -194,7 +230,7 @@ async def lookup_by_document_number(
         return out
 
     if exact:
-        exact_documents = [slim(item, _SIMILAR_KEYS) for _domain, item in exact.values()]
+        exact_documents = [slim(item, (*_SIMILAR_KEYS, "sourceUrl")) for _domain, item in exact.values()]
         return {
             "found": False,
             "exactMatch": False,
@@ -202,6 +238,7 @@ async def lookup_by_document_number(
             "normalizedDocumentNumber": parsed.canonical,
             "candidateCount": len(exact_documents),
             "candidates": exact_documents,
+            **flags,
             "triedQueries": tried,
             "searchedDomains": searched,
             "note": (
@@ -209,6 +246,21 @@ async def lookup_by_document_number(
                 "대상을 구분하세요."
             ),
         }
+
+    # 정비로 삭제된 해석사례는 검색 색인에서 빠진다(실측). 검색으로 못 찾았으면
+    # 세법해석정비 목록에서 문서 ID 를 찾아 직접 연다.
+    is_decision = parsed.inferred_doc_class in DECISION_CLASSES or domains == ["decision"]
+    via_maintenance = {} if is_decision else await _resolve_via_maintenance(
+        raw, parsed.canonical,
+        include_full_text=include_full_text, body_limit=body_limit, metadata_only=metadata_only,
+    )
+    if via_maintenance.get("found") or via_maintenance.get("ambiguous"):
+        return {
+            **via_maintenance,
+            "normalizedDocumentNumber": parsed.canonical,
+            "triedQueries": tried,
+            "searchedDomains": searched,
+        } if via_maintenance.get("ambiguous") else via_maintenance
 
     similar_documents = [slim(s, _SIMILAR_KEYS) for s in list(similar.values())[:similar_limit]]
     note = (
@@ -230,7 +282,94 @@ async def lookup_by_document_number(
     }
     if similar_documents:
         out["similarDocuments"] = similar_documents
+    out.update(via_maintenance)
     return out
+
+
+#: 검색 요약과 같은 범위의 필드 — 상세 응답에서 본문을 뺀 것.
+_SUMMARY_FIELDS = (
+    "domain", "documentType", "documentNumber", "title", "taxType", "issuingAgency",
+    "registrationDate", "summary", "disclosure", "ntstDcmId", "sourceUrl", "materialStatusCode",
+)
+
+
+async def _resolve_via_maintenance(
+    raw: str,
+    canonical: str,
+    *,
+    include_full_text: bool,
+    body_limit: int | None,
+    metadata_only: bool,
+) -> dict[str, Any]:
+    """검색에 없는 번호를 세법해석정비 목록에서 찾는다.
+
+    돌려주는 dict 는 조회 결과에 그대로 합쳐진다. 목록을 받지 못했으면
+    ``maintenanceListChecked: False`` 만 남긴다 — 이 경우 '없음'은 정비 삭제 가능성을
+    배제하지 못한 채 내린 결론이다.
+    """
+    index, _error = await maintenance.try_index()
+    if index is None:
+        return {"maintenanceListChecked": False}
+
+    listed: dict[str, dict[str, str]] = {}
+    for number in dict.fromkeys((raw, canonical)):
+        for case in maintenance.find_document_ids(index, number):
+            listed.setdefault(case.get("ntstDcmId") or f"#{case['documentNumber']}", case)
+    if not listed:
+        miss: dict[str, Any] = {}
+        if index.incomplete or index.stale:
+            miss["maintenanceListChecked"] = False
+        parsed = parse_doc_number(raw)
+        if parsed.layout == "C" and parsed.agency and parsed.category and parsed.serial:
+            # 기관을 뺀 비교는 불일치 안내에만 사용한다.
+            alternatives = maintenance.find_document_ids(index, f"{parsed.category}-{parsed.serial}")
+            different = [case for case in alternatives
+                         if parse_doc_number(case["documentNumber"]).agency not in (None, parsed.agency)]
+            if different:
+                miss["agencyMismatch"] = True
+                miss["similarDocuments"] = different[:DEFAULT_SIMILAR_LIMIT]
+        return miss
+
+    with_id = [case for case in listed.values() if case.get("ntstDcmId")]
+    if len(with_id) == 1 and len(listed) == 1:
+        case = with_id[0]
+        # 검색 색인에 없는 문서라 검색 요약이 없다. 요약만 필요해도 상세를 열어야
+        # 제목·요지를 얻는다 — 번호와 ID 만 돌려주면 무슨 문서인지 알 수 없다.
+        document = await get_document(
+            case["ntstDcmId"], include_full_text=include_full_text, body_limit=body_limit
+        )
+        if (document.get("ntstDcmId") != case["ntstDcmId"]
+                or not is_same_doc_number(case["documentNumber"], document.get("documentNumber"))):
+            raise NtsError(ErrorCode.PARSE_ERROR, "정비 목록과 상세 원문의 문서번호 또는 ID가 다릅니다.")
+        if metadata_only:
+            document = {k: v for k, v in document.items() if k in _SUMMARY_FIELDS}
+        return {
+            "found": True,
+            "exactMatch": True,
+            "domain": "interpretation",
+            "resolvedBy": "maintenance_list",
+            "document": document,
+        }
+
+    if len(with_id) > 1:
+        return {
+            "found": False,
+            "exactMatch": False,
+            "ambiguous": True,
+            "candidateCount": len(with_id),
+            "candidates": [
+                {k: case[k] for k in ("documentNumber", "date", "ntstDcmId") if case.get(k)}
+                for case in with_id
+            ],
+            "note": (
+                "세법해석정비 목록에 같은 번호의 해석사례가 여러 건 있습니다. "
+                "ntstDcmId 로 대상을 지정하세요."
+            ),
+        }
+
+    # 목록에는 있지만 문서 ID 가 공개되지 않은 사례 — 존재는 확인되나 원문은 열 수 없다.
+    info = maintenance.describe(index, number=raw)
+    return {"maintenance": info} if info["status"] != "not_listed" else {}
 
 
 #: 조세심판원 사건번호 머리. 국세청 수록이 결정일보다 늦으므로 대체 조회처를 안내한다.

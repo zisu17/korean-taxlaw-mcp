@@ -24,6 +24,7 @@ from .config import DEFAULT_GUIDANCE_LIMIT, DEFAULT_SEARCH_LIMIT
 from .payload import prune
 from .codes import DECISION_RESULT, TAX_TYPE, TAX_TYPE_ALIAS
 from .doc_number import looks_like_document_number
+from .domains import maintenance
 from .domains.documents import (
     DECISION_CLASSES,
     INTERPRETATION_CLASSES,
@@ -221,6 +222,8 @@ def _ambiguous_document_number(document_number: str, outcome: dict[str, Any]) ->
             "exactMatch": False,
             "candidateCount": outcome["candidateCount"],
             "candidates": outcome["candidates"],
+            **{k: outcome[k] for k in ("maintenanceListChecked", "maintenanceCandidates", "totalCandidateCount")
+               if k in outcome},
             "triedQueries": outcome["triedQueries"],
             "searchedDomains": outcome["searchedDomains"],
         },
@@ -316,6 +319,9 @@ async def _run_special_search(
         "동일 번호가 여러 건이면 context_query로 주제를 구분하며, 확정할 수 없으면 "
         "AMBIGUOUS_DOCUMENT_NUMBER를 반환한다. "
         "없으면 NOT_FOUND — similarDocuments 는 번호가 일부 겹치는 별개 문서이며 정답이 아니다. "
+        "해석례에는 maintenance(세법해석정비 상태: deleted=삭제된 해석 | deletion_scheduled | "
+        "maintained | not_listed=목록에 없음, 유효성 보증 아님 | unknown=확인 실패)가 붙는다. "
+        "정비로 삭제돼 검색에서 빠진 예규도 정비 목록을 통해 연다(resolvedBy='maintenance_list'). "
         "조세심판원 결정을 찾지 못하면 alternateSource 에 법제처 재조회 인수를 준다. "
         "문서번호를 아는 경우 검색 대신 항상 이 도구를 먼저 쓸 것."
     ),
@@ -345,9 +351,10 @@ async def lookup_tax_document(
         body_limit=body_limit,
     )
     if outcome["found"]:
+        document = await maintenance.attach(outcome["document"])
         if detail == "compact":
-            outcome = {**outcome, "document": _compact_document(outcome["document"])}
-        return _ok(outcome)
+            document = _compact_document(document)
+        return _ok({**outcome, "document": document})
 
     if outcome.get("ambiguous"):
         raise _ambiguous_document_number(document_number, outcome)
@@ -364,6 +371,7 @@ async def lookup_tax_document(
         f"문서번호 '{document_number}' 와 정확히 일치하는 문서를 "
         "국세법령정보시스템에서 찾지 못했습니다.",
         hints=[
+            *(["정비 목록의 같은 부서·번호는 발행기관이 다릅니다."] if outcome.get("agencyMismatch") else []),
             "문서번호 표기를 원문 그대로 다시 확인하세요.",
             "연도·일련번호를 바꿔가며 확인하려면 search_tax_interpretations 또는 "
             "search_tax_decisions 를 쓰세요.",
@@ -380,14 +388,26 @@ async def lookup_tax_document(
                 if alternate
                 else []
             ),
+            *(
+                ["세법해석정비 목록에는 등재된 번호입니다(maintenance 참고). 원문은 공개되지 않았습니다."]
+                if outcome.get("maintenance")
+                else []
+            ),
         ],
         detail={
             "normalizedDocumentNumber": outcome["normalizedDocumentNumber"],
             "inputInterpretation": outcome["inputInterpretation"],
             "exactMatch": False,
             "similarDocuments": outcome.get("similarDocuments", []),
+            **({"agencyMismatch": True} if outcome.get("agencyMismatch") else {}),
             "triedQueries": outcome["triedQueries"],
             "searchedDomains": outcome["searchedDomains"],
+            **({"maintenance": outcome["maintenance"]} if outcome.get("maintenance") else {}),
+            **(
+                {"maintenanceListChecked": False}
+                if outcome.get("maintenanceListChecked") is False
+                else {}
+            ),
             **({"alternateSource": alternate} if alternate else {}),
             **({"coverage": coverage} if coverage else {}),
         },
@@ -404,10 +424,13 @@ async def lookup_tax_document(
         "국세청 세법해석례(예규: 사전답변·질의회신·과세기준자문·고시서면질의)를 검색한다. "
         "type='curated_issue' 는 같은 해석례를 쟁점별로 다시 묶은 자주찾는 쟁점별 사례(13)다. "
         "13은 일반 텍스트 query와 단일 세목만 지원하며 OR·제외어·정렬·법령/조문·날짜 필터는 지원하지 않는다. "
+        "type='maintenance' 는 세법해석정비 목록(삭제사례·유지사례·정비사유)을 검색한다 — "
+        "쟁점이나 문서번호로 '이 해석이 정비됐는지'를 찾을 때 쓴다. "
         "결과는 요지까지만 담은 후보 목록이며 본문은 포함하지 않는다 — 필요한 문서만 "
         "get_tax_document 로 상세 조회할 것. 공백 구분 낱말은 AND, match='any' 는 OR, "
         "exclude 는 NOT. 정렬 기본값은 검색어가 있으면 적합도순, 없으면 생산일자 최신순이며 "
         "적용된 정렬은 응답의 sort 에 적힌다. 항목의 registrationDate 는 생산일자(회신일)다. "
+        "정비 목록에 있는 항목에는 maintenanceStatus 가 붙는다(표시 없음 ≠ 유효). "
         "문서번호를 알면 lookup_tax_document 를 쓸 것."
     ),
 )
@@ -416,8 +439,8 @@ async def search_tax_interpretations(
     query: Annotated[str | None, Field(description="검색 키워드. 공백 구분은 AND.")] = None,
     document_number: Annotated[str | None, Field(description="문서번호를 주면 exact lookup 수행.")] = None,
     type: Annotated[
-        Literal["all", "advance", "written", "advisory", "notice_written", "curated_issue"],
-        Field(description="all(기본) | advance(사전답변) | written(질의회신) | advisory(과세기준자문) | notice_written(고시서면질의) | curated_issue(13 자주찾는 쟁점별 사례)"),
+        Literal["all", "advance", "written", "advisory", "notice_written", "curated_issue", "maintenance"],
+        Field(description="all(기본) | advance(사전답변) | written(질의회신) | advisory(과세기준자문) | notice_written(고시서면질의) | curated_issue(13 자주찾는 쟁점별 사례) | maintenance(세법해석정비 목록)"),
     ] = "all",
     tax_type: Annotated[str | list[str] | None, Field(description="세목. 이름·별칭·코드 허용.")] = None,
     law: Annotated[str | None, Field(description="관련 법령명")] = None,
@@ -440,6 +463,40 @@ async def search_tax_interpretations(
     # 문서번호가 주어지면 키워드 검색이 아니라 exact lookup 이 먼저다.
     if document_number and document_number.strip():
         return await lookup_tax_document(document_number=document_number, context_query=query)
+
+    # 세법해석정비 목록 — 받아 둔 목록 위에서 찾는다(domains/maintenance.py).
+    if type == "maintenance":
+        if sort in ("relevance", "recently_posted") or date_basis != "production":
+            raise NtsError(
+                ErrorCode.INVALID_INPUT,
+                "세법해석정비 목록은 정비 등록일 기준의 latest/oldest 정렬만 지원합니다.",
+                hints=["sort 는 latest 또는 oldest, date_basis 는 생략하세요."],
+            )
+        codes, unresolved = _resolve_tax_types(tax_type)
+        merged = _merge_law(query, law, article)
+        index = await maintenance.get_index()
+        found = maintenance.search(
+            index, query=merged, match=match, exclude=exclude, tax_type_codes=codes,
+            date_from=date_from, date_to=date_to, sort=sort, page=page, limit=limit,
+        )
+        if not found.get("items") and (index.stale or index.incomplete):
+            raise NtsError(ErrorCode.UPSTREAM_ERROR, "최신 정비 목록이 없어 미등재 여부를 확인하지 못했습니다.",
+                           detail=maintenance.list_warnings(index))
+        _check_page(found)
+        if not found.get("items"):
+            raise not_found(
+                f"세법해석정비 목록에서 조건에 맞는 정비 건을 찾지 못했습니다 (query={merged!r}).",
+                [
+                    "정비 목록에 없다는 것은 해당 해석이 유효하다는 뜻이 아닙니다.",
+                    "문서번호의 정비 여부는 lookup_tax_document 의 maintenance 로도 확인할 수 있습니다.",
+                    *([f"인식하지 못한 세목: {', '.join(unresolved)}"] if unresolved else []),
+                ],
+                listTotal=found.get("listTotal"), listUpdated=found.get("listUpdated"),
+            )
+        payload = {"domain": "interpretation", **found}
+        if unresolved:
+            payload["unresolvedTaxTypes"] = unresolved
+        return _ok(payload)
 
     # 13(자주찾는 쟁점별 사례)은 공용 검색 액션을 쓰지 않는다 — domains/special.py 담당.
     if type == "curated_issue":
@@ -486,9 +543,11 @@ async def search_tax_interpretations(
             [
                 "키워드를 줄이세요 — 공백으로 구분된 낱말은 AND 조건입니다.",
                 "match='any' 로 바꾸면 낱말 중 하나만 포함된 문서도 찾습니다.",
+                "정비로 삭제된 해석은 검색에 나오지 않습니다 — type='maintenance' 로 찾을 수 있습니다.",
                 *([f"인식하지 못한 세목: {', '.join(unresolved)}"] if unresolved else []),
             ],
         )
+    result = await maintenance.mark_items(result)
     payload: dict[str, Any] = {"domain": "interpretation", **result}
     if unresolved:
         payload["unresolvedTaxTypes"] = unresolved
@@ -638,6 +697,8 @@ async def search_tax_decisions(
         "본문을 다 담지 못할 때만 fullText 가 추가된다. 없는 절은 생략된다. "
         "날짜: productionDate=생산일자(회신·결정·선고일), postedDate=시스템 수록일"
         "(registrationDate 는 생산일자와 같은 값의 이전 이름). "
+        "해석례에는 maintenance(세법해석정비 상태)가 붙는다 — deleted 면 삭제된 해석이므로 "
+        "현행 근거로 인용하지 말 것, not_listed 는 유효성 보증이 아니다. "
         "본문을 원본이 주지 않으면 DETAIL_NOT_AVAILABLE 로 알리고 본문을 생성하지 않는다."
     ),
 )
@@ -657,9 +718,9 @@ async def get_tax_document(
             ErrorCode.INVALID_INPUT, "ntst_dcm_id 또는 document_number 중 하나는 필요합니다."
         )
     if ntst_dcm_id and ntst_dcm_id.strip():
-        document = await get_document(
+        document = await maintenance.attach(await get_document(
             ntst_dcm_id.strip(), include_full_text=include_full_text, body_limit=body_limit
-        )
+        ))
         if document.get("bodyUnavailable"):
             raise NtsError(
                 ErrorCode.DETAIL_NOT_AVAILABLE,
@@ -839,14 +900,18 @@ async def search_taxlaw(
         outcome = await lookup_by_document_number(
             hint.document_number or query.strip(),
             context_query=hint.content_query,
-            metadata_only=True,
+            metadata_only=True, maintenance_candidates="if_unique",
         )
         if outcome["found"]:
+            found_document = outcome["document"]
+            if outcome["domain"] == "interpretation":
+                found_document = await maintenance.attach({**found_document, "domain": "interpretation"})
             return _ok({
                 "resolvedBy": outcome.get("resolvedBy", "documentNumber"),
-                **({"candidateCount": outcome["candidateCount"]} if "candidateCount" in outcome else {}),
+                **{k: outcome[k] for k in ("candidateCount", "maintenanceCandidates", "totalCandidateCount")
+                   if k in outcome},
                 "exactMatch": True,
-                "document": outcome["document"],
+                "document": found_document,
                 "note": "본문은 get_tax_document(ntst_dcm_id)로 조회하세요.",
             })
         if outcome.get("ambiguous"):
@@ -860,6 +925,9 @@ async def search_taxlaw(
                 coverage = await tribunal_coverage()
                 if coverage:
                     missing_number["coverage"] = coverage
+        for key in ("maintenanceListChecked", "maintenance", "agencyMismatch"):
+            if key in outcome:
+                missing_number[key] = outcome[key]
 
     special_types = {
         "interpretation": _SPECIAL_INTERPRETATION_TYPE_CODE,
@@ -907,6 +975,10 @@ async def search_taxlaw(
                     if isinstance(result, BaseException):
                         errors[f"{domain}.{name}"] = str(result)
                     else:
+                        if domain == "interpretation" and name == "standard" and result.get("items"):
+                            result = {**result, "maintenanceCheck": {
+                                "checked": False, "followUp": "get_tax_document(ntst_dcm_id=…)",
+                            }}
                         successful[name] = result
                 # 서로 다른 출처의 링크·본문 제공 여부를 섞지 않는다.
                 if successful:

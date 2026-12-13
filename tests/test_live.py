@@ -514,6 +514,79 @@ async def test_special_live_pages_do_not_repeat(tool, kind, query):
     assert pages[0].isdisjoint(pages[1]), (kind, pages)
 
 
+# ─── 세법해석정비 · 인용 대조 ──────────────────────────────────────────────────
+
+async def test_maintenance_list_live_shape() -> None:
+    """목록 액션의 응답 구조와 규모. 구조가 바뀌면 모든 예규가 '목록에 없음'이 된다."""
+    from korean_taxlaw_mcp.domains import maintenance
+
+    maintenance.reset()
+    index = await maintenance.get_index()
+
+    assert len(index.records) >= 1000, len(index.records)
+    assert index.incomplete is False
+    assert index.latest_registered and index.latest_registered >= "2026-01-01"
+    assert sum(1 for r in index.records if r["deletedCases"]) > 900
+    assert any(r["state"] == "scheduled" for r in index.records)
+    # 문서 ID 가 사례와 위치로 짝지어져 있어야 한다
+    assert sum(1 for r in index.records for c in r["deletedCases"] if c.get("ntstDcmId")) > 1000
+
+
+async def test_deleted_ruling_live_is_opened_through_the_maintenance_list() -> None:
+    """정비로 삭제된 예규는 검색에 없지만(0건) 실재한다 — '없는 문서'로 답하면 안 된다."""
+    number = "서면-2021-법령해석법인-1922"
+    searched = await search_documents(doc_classes=list(INTERPRETATION_CLASSES), query=number, limit=5)
+    assert not any(i["documentNumber"] == number for i in searched["items"])
+
+    label, data = await call("lookup_tax_document", {"document_number": number, "detail": "compact"})
+
+    assert label == "OK", data
+    assert data["resolvedBy"] == "maintenance_list"
+    document = data["document"]
+    assert document["documentNumber"] == number
+    assert document["registrationDate"] == "2021-06-16"
+    status = document["maintenance"]
+    assert status["status"] == "deleted", status
+    kept = status["records"][0]["maintainedCases"]
+    assert kept[0]["documentNumber"] == "기획재정부 조세정책과-1837"
+
+
+async def test_maintained_ruling_live_points_back_to_the_deleted_one() -> None:
+    label, data = await call(
+        "lookup_tax_document", {"document_number": "기획재정부 조세정책과-1837", "detail": "compact"}
+    )
+
+    assert label == "OK", data
+    status = data["document"]["maintenance"]
+    assert status["status"] == "maintained", status
+    deleted = [c["documentNumber"] for r in status["records"] for c in r["deletedCases"]]
+    assert "서면-2021-법령해석법인-1922" in deleted
+
+
+async def test_unlisted_ruling_live_is_not_called_valid() -> None:
+    label, data = await call(
+        "lookup_tax_document", {"document_number": "서면-2026-법규재산-0119", "detail": "compact"}
+    )
+
+    assert label == "OK", data
+    status = data["document"]["maintenance"]
+    assert status["status"] == "not_listed"
+    assert "유효성 보증이 아닙니다" in status["note"]
+
+
+async def test_maintenance_search_live() -> None:
+    label, data = await call(
+        "search_tax_interpretations", {"type": "maintenance", "query": "상시근로자 법인전환"}
+    )
+
+    assert label == "OK", data
+    assert data["listTotal"] >= 1000
+    assert any(
+        case["documentNumber"] == "서면-2021-법령해석법인-1922"
+        for item in data["items"] for case in item["deletedCases"]
+    )
+
+
 # ─── 심판례: 표기 변형과 미수록 결정 ───────────────────────────────────────────
 
 @pytest.mark.parametrize(

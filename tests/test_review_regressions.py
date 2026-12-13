@@ -27,6 +27,14 @@ def index(monkeypatch):
     return idx
 
 
+async def test_explicit_wrong_agency_is_only_a_suggestion(index, monkeypatch):
+    assert maintenance.find_document_ids(index, "조세정책과-1837")
+    monkeypatch.setattr(lookup, "search_documents", AsyncMock(return_value={"items": [], "total": 0}))
+    outcome = await lookup.lookup_by_document_number("국세청 조세정책과-1837")
+    assert not outcome["found"] and outcome["agencyMismatch"]
+    assert outcome["similarDocuments"][0]["documentNumber"] == KEPT
+
+
 async def test_refresh_failure_cooldown_is_shared(monkeypatch):
     async def fail():
         await asyncio.sleep(0)
@@ -94,6 +102,16 @@ async def test_each_retry_spends_a_token(monkeypatch, source):
     assert charge.call_count == client.post.await_count > 1
 
 
+async def test_additional_deleted_case_is_visible_beside_search_candidates(index, monkeypatch):
+    items = [{"documentNumber": NUMBER, "ntstDcmId": str(year)} for year in (2010, 2011)]
+    monkeypatch.setattr(lookup, "search_documents", AsyncMock(return_value={"total": 2, "items": items}))
+    label, result = await call("lookup_tax_document", {"document_number": NUMBER})
+    assert label == "AMBIGUOUS_DOCUMENT_NUMBER"
+    detail = result["error"]["detail"]
+    assert detail["candidateCount"] == 2 and detail["totalCandidateCount"] == 3
+    assert detail["maintenanceCandidates"][0]["ntstDcmId"] == ROW["dltCaseDcmId"]
+
+
 async def test_unified_miss_keeps_coverage_and_followup(monkeypatch):
     from korean_taxlaw_mcp import server
 
@@ -118,3 +136,14 @@ async def test_out_of_range_page_is_not_an_empty_search(monkeypatch):
     assert label == "NOT_FOUND"
     assert result["error"]["detail"] == counts
     assert "페이지" in result["guardrail"]
+
+
+async def test_stale_search_does_not_claim_a_fresh_check(index):
+    index.stale = True
+    marked = await maintenance.mark_items({"items": [{"documentNumber": NUMBER}]})
+    check = marked["maintenanceCheck"]
+    assert not check["checked"] and check["listStale"]
+    assert check["lastSuccessfulFetch"] == index.loaded_at
+    label, result = await call("search_tax_interpretations", {"type": "maintenance", "query": "없는표현"})
+    assert label == "UPSTREAM_ERROR"
+    assert result["error"]["detail"]["lastSuccessfulFetch"] == index.loaded_at

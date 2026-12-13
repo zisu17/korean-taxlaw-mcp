@@ -421,6 +421,8 @@ async def get_document(
         "ntstDcmId": doc_id,
         "sourceUrl": url,
         **({"requestedId": requested_id, "idMismatch": True} if doc_id != requested_id else {}),
+        # 자료상태 코드. 도구 층이 정비 상태 표기에 참고한 뒤 응답에서 걷어낸다.
+        "materialStatusCode": "03" if str(dvo.get("mateStatClCd") or "").strip() == "03" else None,
     }
 
     # 파서가 인식한 절을 **전부** 응답에 싣는다. 절 이름을 여기서 다시 열거하면

@@ -119,4 +119,5 @@ async def test_unified_search_resolves_legacy_number_with_context(upstream):
     assert data["resolvedBy"] == "document_number_and_context"
     assert data["candidateCount"] == 2
     assert data["document"]["ntstDcmId"] == "010000000000062896"
-    assert len(upstream.calls) == 2
+    # 검색은 두 번뿐이다(번호 1회 + 맥락 1회). 정비 목록 조회는 검색이 아니다.
+    assert len(upstream.searches()) == 2

@@ -175,3 +175,165 @@ def test_search_filters_and_paging(index) -> None:
     with pytest.raises(NtsError) as raised:
         maintenance.search(index, date_from="2026-13-40")
     assert raised.value.code == ErrorCode.INVALID_INPUT
+
+
+# ─── 적재 실패 ────────────────────────────────────────────────────────────────
+
+async def test_list_failure_is_unknown_not_not_listed(upstream) -> None:
+    """목록 응답이 깨지면 '확인 실패'다. 빈 목록으로 받아들이면 모든 예규가 not_listed 가 된다."""
+    upstream.action_payload[maintenance.ACTION] = {}
+    upstream.detail_by_id[WRITTEN_ID] = "detail_written"
+
+    label, data = await call("get_tax_document", {"ntst_dcm_id": WRITTEN_ID})
+
+    assert label == "OK"
+    status = data["document"]["maintenance"]
+    assert status["status"] == "unknown"
+    assert "확인하지 못했습니다" in status["note"]
+
+
+async def test_stale_list_keeps_serving_and_says_so(upstream) -> None:
+    fresh = await maintenance.get_index()
+    assert fresh.stale is False
+
+    # 유효 시간이 지난 뒤 갱신이 실패한 상황
+    maintenance._index.loaded_at = 0
+    upstream.action_payload[maintenance.ACTION] = {"unexpected": True}
+    stale = await maintenance.get_index()
+
+    assert stale.stale is True
+    info = maintenance.describe(stale, doc_id=DELETED_ID)
+    assert info["status"] == "deleted" and info["listStale"] is True
+
+
+async def test_list_is_fetched_once_for_many_documents(upstream) -> None:
+    upstream.detail_by_id[WRITTEN_ID] = "detail_written"
+    upstream.detail_by_id[DELETED_ID] = "detail_deleted_ruling"
+
+    _, unlisted = await call("get_tax_document", {"ntst_dcm_id": WRITTEN_ID})
+    _, deleted = await call("get_tax_document", {"ntst_dcm_id": DELETED_ID})
+
+    assert unlisted["document"]["maintenance"]["status"] == "not_listed"
+    assert deleted["document"]["maintenance"]["status"] == "deleted"
+    assert "materialStatusCode" not in deleted["document"]
+    assert [a for a, _ in upstream.calls].count(maintenance.ACTION) == 1
+
+
+# ─── 도구 ─────────────────────────────────────────────────────────────────────
+
+async def test_lookup_opens_a_deleted_ruling_through_the_list(upstream) -> None:
+    """삭제사례는 검색에 없다(0건). 정비 목록의 문서 ID 로 원문을 연다."""
+    upstream.detail_by_id[DELETED_ID] = "detail_deleted_ruling"
+
+    label, data = await call("lookup_tax_document", {"document_number": DELETED_NUMBER})
+
+    assert label == "OK"
+    assert data["resolvedBy"] == "maintenance_list"
+    document = data["document"]
+    assert document["documentNumber"] == DELETED_NUMBER
+    assert document["maintenance"]["status"] == "deleted"
+    kept = document["maintenance"]["records"][0]["maintainedCases"][0]
+    assert kept["documentNumber"] == MAINTAINED_NUMBER
+    # 내부 판정용 코드는 응답에 남기지 않는다
+    assert "materialStatusCode" not in document
+
+
+async def test_lookup_reports_listed_case_without_public_original(upstream) -> None:
+    """목록에는 있으나 문서 ID 가 공개되지 않은 사례 — 원문은 못 열어도 정비 사실은 알린다."""
+    label, data = await call("lookup_tax_document", {"document_number": "기준-2020-법령해석부가-0309"})
+
+    assert label == "NOT_FOUND"
+    detail = data["error"]["detail"]
+    assert detail["maintenance"]["status"] == "deleted"
+    assert any("세법해석정비 목록에는 등재" in h for h in data["error"]["hints"])
+
+
+async def test_lookup_of_unlisted_number_stays_not_found(upstream) -> None:
+    label, data = await call("lookup_tax_document", {"document_number": "서면-2099-법인-9999"})
+
+    assert label == "NOT_FOUND"
+    assert "maintenance" not in data["error"]["detail"]
+    assert "maintenanceListChecked" not in data["error"]["detail"]
+
+
+async def test_not_found_says_when_the_list_could_not_be_checked(upstream) -> None:
+    """목록을 못 본 채 내린 '없음'은 정비 삭제 가능성을 배제하지 못한 결론이다."""
+    upstream.action_payload[maintenance.ACTION] = {}
+
+    label, data = await call("lookup_tax_document", {"document_number": DELETED_NUMBER})
+
+    assert label == "NOT_FOUND"
+    assert data["error"]["detail"]["maintenanceListChecked"] is False
+
+
+async def test_decisions_carry_no_maintenance_status(upstream) -> None:
+    """정비 목록은 해석례만 다룬다. 심판례에 상태를 지어 붙이지 않는다."""
+    upstream.detail_by_id[TRIBUNAL_ID] = "detail_tribunal"
+
+    label, data = await call("get_tax_document", {"ntst_dcm_id": TRIBUNAL_ID})
+
+    assert label == "OK"
+    assert data["document"]["documentType"] == "심판청구"
+    assert "maintenance" not in data["document"]
+    assert maintenance.ACTION not in [a for a, _ in upstream.calls]
+
+
+async def test_maintenance_list_is_searchable_as_an_interpretation_type(upstream) -> None:
+    label, data = await call(
+        "search_tax_interpretations", {"type": "maintenance", "query": "상시근로자"}
+    )
+
+    assert label == "OK"
+    assert data["documentType"] == "세법해석정비"
+    assert data["items"][0]["maintainedCases"][0]["documentNumber"] == MAINTAINED_NUMBER
+    assert upstream.searches() == []  # 통합검색을 두드리지 않는다
+
+
+async def test_empty_maintenance_search_does_not_imply_validity(upstream) -> None:
+    label, data = await call(
+        "search_tax_interpretations", {"type": "maintenance", "query": "존재하지않는쟁점어"}
+    )
+
+    assert label == "NOT_FOUND"
+    assert any("유효하다는 뜻이 아닙니다" in h for h in data["error"]["hints"])
+
+
+async def test_maintenance_search_rejects_unsupported_sort(upstream) -> None:
+    label, _ = await call(
+        "search_tax_interpretations", {"type": "maintenance", "query": "상시근로자", "sort": "relevance"}
+    )
+    assert label == "INVALID_INPUT"
+
+
+def _search_with_maintained_ruling() -> dict:
+    """검색 fixture 의 첫 행을 유지사례 문서로 바꾼다."""
+    payload = deepcopy(load("search_written"))
+    payload["body"][0]["dcm"].update(
+        DOC_ID=MAINTAINED_ID, NTST_DCM_DSCM_CNTN=MAINTAINED_NUMBER,
+        NTST_DCM_RGT_DT="20230905000000", DCM_RGT_DTM_S="20230905",
+    )
+    return payload
+
+
+async def test_search_marks_only_listed_items(upstream) -> None:
+    upstream.search_payload["상시근로자"] = _search_with_maintained_ruling()
+
+    label, data = await call("search_tax_interpretations", {"query": "상시근로자"})
+
+    assert label == "OK"
+    first, second = data["items"][:2]
+    assert first["maintenanceStatus"] == "maintained"
+    assert "maintenanceStatus" not in second  # 표시 없음 = 목록에 없음(유효 보증 아님)
+    assert data["maintenanceCheck"]["checked"] is True
+    assert data["maintenanceCheck"]["listUpdated"] == "2026-12-14"
+
+
+async def test_search_says_when_marks_are_missing_because_the_list_failed(upstream) -> None:
+    upstream.action_payload[maintenance.ACTION] = {}
+    upstream.search_payload["상시근로자"] = _search_with_maintained_ruling()
+
+    label, data = await call("search_tax_interpretations", {"query": "상시근로자"})
+
+    assert label == "OK"
+    assert data["maintenanceCheck"]["checked"] is False
+    assert all("maintenanceStatus" not in item for item in data["items"])
