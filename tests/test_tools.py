@@ -91,6 +91,10 @@ class Upstream:
             name = "guidance_notice" if param.get("ntarClCd") == "01" else "guidance_directive"
             return httpx.Response(200, json=_envelope(action_id, load(name)))
 
+        if action_id == "ASIQTF001MR01":
+            # 세법해석정비 목록 — 해석례 조회·검색이 이 목록으로 정비 상태를 붙인다
+            return httpx.Response(200, json=_envelope(action_id, load("maintenance_list")))
+
         return httpx.Response(200, json=_envelope(action_id, {}))
 
 

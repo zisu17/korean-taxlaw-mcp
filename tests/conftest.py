@@ -77,14 +77,17 @@ def _isolate_shared_state():
     """캐시와 요청 한도는 모듈 수준 싱글턴이다. 테스트 간에 새게 두면
     앞 테스트가 버킷을 비워 뒤 테스트가 RATE_LIMITED 로 실패한다."""
     from korean_taxlaw_mcp.cache import cache
+    from korean_taxlaw_mcp.domains import maintenance
     from korean_taxlaw_mcp.olta_client import olta_limiter
     from korean_taxlaw_mcp.rate_limit import upstream_limiter
 
     cache.clear()
+    maintenance.reset()
     upstream_limiter.reset()
     olta_limiter.reset()
     yield
     cache.clear()
+    maintenance.reset()
     upstream_limiter.reset()
     olta_limiter.reset()
     upstream_limiter.reset()

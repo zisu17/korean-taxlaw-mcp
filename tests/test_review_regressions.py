@@ -6,10 +6,37 @@ import httpx
 import pytest
 
 from korean_taxlaw_mcp import action_client, olta_client
-from korean_taxlaw_mcp.domains import documents, guidance, local_tax, lookup
+from korean_taxlaw_mcp.domains import documents, guidance, local_tax, lookup, maintenance
 from korean_taxlaw_mcp.errors import ErrorCode, NtsError
 
 from .test_tools import call
+
+NUMBER = "부동산거래관리과-186"
+KEPT = "기획재정부 조세정책과-1837"
+ROW = {
+    "ntstItrpMntcId": "200000000000000150", "ntstItrpMntcNdYn": "N", "frsRgtDtm": "20260101",
+    "dltCase": NUMBER, "dltCaseDcmId": "010000000000147991", "dltCaseDcmDtm": "20120405",
+    "mntnCase": KEPT, "mntnCaseDcmId": "010000000000575089", "mntnCaseDcmDtm": "20230905",
+}
+
+
+@pytest.fixture
+def index(monkeypatch):
+    idx = maintenance.build_index([ROW])
+    monkeypatch.setattr(maintenance, "_index", idx)
+    return idx
+
+
+async def test_refresh_failure_cooldown_is_shared(monkeypatch):
+    async def fail():
+        await asyncio.sleep(0)
+        raise NtsError(ErrorCode.TIMEOUT, "timeout")
+
+    fetch = AsyncMock(side_effect=fail)
+    monkeypatch.setattr(maintenance, "_fetch", fetch)
+    results = await asyncio.gather(*(maintenance.try_index() for _ in range(4)))
+    assert all(index is None and error for index, error in results)
+    fetch.assert_awaited_once()
 
 
 async def test_parse_error_does_not_cache_miss(monkeypatch):

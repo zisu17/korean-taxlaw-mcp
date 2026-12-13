@@ -14,6 +14,16 @@ pytest                                       # 기본: 네트워크 없는 테�
 fixture가 유실되면 `tests/test_parsers.py`와 `tests/test_tools.py`는 이유를 밝히고
 건너뛴다. CI에서는 fixture가 모두 존재하는지 별도로 확인한다.
 
+## 발췌해 저장한 fixture
+
+원본 전체를 두기에는 크거나, 일부만 있어도 계약을 검증할 수 있는 것은 발췌해 둔다.
+`scripts/refresh_fixtures.py`가 같은 범위를 다시 발췌한다.
+
+| 파일 | 내용 |
+|---|---|
+| `maintenance_list.json.gz` | 세법해석정비 목록 1천여 건 중 10건. 삭제·유지·삭제 예정, 문서 ID가 없는 사례를 고루 담았다 |
+| `detail_deleted_ruling.json.gz` | 정비로 삭제되어 검색에는 없지만 문서 ID로는 열리는 예규의 상세 응답 |
+
 ## fixture를 저장하는 이유
 
 두 층으로 회귀를 잡기 위해서다.

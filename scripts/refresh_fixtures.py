@@ -24,6 +24,7 @@ import sys
 
 from korean_taxlaw_mcp.action_client import call_action, close_client
 from korean_taxlaw_mcp.codes import collection_for
+from korean_taxlaw_mcp.domains import maintenance
 from korean_taxlaw_mcp.olta_client import SOURCES as OLTA_SOURCES
 from korean_taxlaw_mcp.olta_client import close_client as close_olta_client
 from korean_taxlaw_mcp.olta_client import detail_html, search_html
@@ -60,7 +61,25 @@ DETAIL_CASES: list[tuple[str, str, str]] = [
     ("detail_court", "200000000000022653", "대법원-2024-두-55396"),
     ("detail_review", "200000000000022276", "심사-부가-2026-0018"),
     ("detail_objection", "200000000000021832", "이의-광주청-2026-0024"),
+    # 세법해석정비로 삭제돼 검색 색인에서 빠진 해석례 — 문서 ID 로만 열린다
+    ("detail_deleted_ruling", "010000000000514814", "서면-2021-법령해석법인-1922"),
 ]
+
+#: 세법해석정비 목록 — 전체(1천여 건)를 저장하지 않고 정비 ID 를 고정한 발췌본만 둔다.
+#: 삭제·유지 1:1, 다건, 문서 ID 가 빈 사례, 정비 예정, 옛 문서번호를 한 건씩 담는다.
+MAINTENANCE_IDS: tuple[str, ...] = (
+    "200000000000000168",  # 삭제 2건(구조 번호 + 옛 번호) → 유지 1건
+    "200000000000000149",  # 서면-2021-법령해석법인-1922 → 기획재정부 조세정책과-1837
+    "200000000000000145",  # 옛 번호 1건
+    "200000000000000142",  # 다건, 일부 문서 ID 공백
+    "200000000000000124",  # 문서 ID 전부 공백
+    "200000000000000123",  # 유지사례가 판례
+    "200000000000000110",
+    "200000000000000108",
+    "200000000000000096",  # 정비 예정, 문서 ID 공백
+    "200000000000000076",  # 정비 예정
+)
+
 
 #: 행정 해석기준·서식·코드표
 ACTION_CASES: list[tuple[str, str, dict]] = [
@@ -115,7 +134,10 @@ async def main() -> int:
 
     def wanted(name: str) -> bool:
         nonlocal skipped
-        if not args.force and (FIXTURES / f"{name}.json.gz").exists():
+        # 지방세 fixture 는 HTML 로 저장한다 — 둘 다 봐야 '없는 것만 받기'가 지켜진다
+        if not args.force and any(
+            (FIXTURES / f"{name}.{ext}").exists() for ext in ("json.gz", "html.gz")
+        ):
             skipped += 1
             return False
         return True
@@ -166,6 +188,35 @@ async def main() -> int:
     print("\n── 행정 해석기준 · 서식 · 코드표 ──")
     for name, action_id, param in ACTION_CASES:
         await fetch(name, action_id, param)
+
+    print("\n── 세법해석정비 목록 (발췌) ──")
+    if wanted("maintenance_list"):
+        try:
+            payload = await call_action(
+                maintenance.ACTION,
+                {
+                    "ntstTlawClCd": "", "ntstItrpMntcNdYn": "", "ntstItrpMntcRsnClCd": "",
+                    "ntstItrpMntcCntn": "", "ntstItrpMntcClCd": "01",
+                    "bltnStrtDt": "", "bltnEndDt": "", "cntsPrtsNo": "",
+                    "stttInfpClCdList": ["01", "06"],
+                    "recordCountPerPage": 2000, "pageIndex": 1,
+                },
+                referer=maintenance.SOURCE_URL,
+            )
+            rows = [
+                row for row in (payload or {}).get("itlMntcDVOList") or []
+                if row.get("ntstItrpMntcId") in MAINTENANCE_IDS
+            ]
+            if len(rows) != len(MAINTENANCE_IDS):
+                print(f"  ✗ {'maintenance_list':30s} 고정한 정비 ID 중 {len(MAINTENANCE_IDS) - len(rows)}건이 목록에 없음")
+                failed += 1
+            else:
+                size = _write("maintenance_list", {"recordCount": len(rows), "itlMntcDVOList": rows})
+                total += 1
+                print(f"  ✓ {'maintenance_list':30s} {size:>9,}B  {len(rows)}건 발췌")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  ✗ {'maintenance_list':30s} {type(exc).__name__}: {exc}")
+            failed += 1
 
     await close_client()
 
