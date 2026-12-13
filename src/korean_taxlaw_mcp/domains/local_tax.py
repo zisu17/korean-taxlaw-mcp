@@ -29,6 +29,7 @@ from ..codes import LOCAL_TAX_TYPE
 from ..config import DEFAULT_SIMILAR_LIMIT, OLTA
 from ..errors import ErrorCode, NtsError, not_found
 from ..html_text import attach_full_text, truncate
+from ..doc_number import parse_doc_number
 from ..local_doc_number import is_same_local_doc_number, parse_local_doc_number
 from ..model import AUTHORITY_LABEL, AuthorityLevel
 from ..payload import drop_empty, slim
@@ -101,6 +102,10 @@ def resolve_tax_codes(value: str | list[str] | None) -> tuple[list[str], list[st
     return list(dict.fromkeys(codes)), unresolved
 
 
+#: 사이트의 정렬 선택 상자가 주는 두 값(실측). 다른 값은 보내지 않는다.
+LOCAL_SORT = {"relevance": "RANK", "latest": "DATE"}
+
+
 def _summary(kind: str, row: dict[str, str]) -> dict[str, Any]:
     """목록 행 → 요약. 응답 최상위와 겹치는 상수 필드(source·taxLevel 등)는
     항목마다 반복하지 않는다. kind 는 상세 조회 입력이므로 남긴다."""
@@ -131,12 +136,23 @@ async def search_local_documents(
     page: int = 1,
     limit: int = 10,
     doc_number_mode: bool = False,
+    sort: str = "relevance",
 ) -> dict[str, Any]:
     """자료 종류별 검색.
 
     사이트는 한 화면에 한 종류만 담으므로, 여러 종류를 요청하면 순차로 조회해 합친다.
     ``startCount`` 는 **오프셋**이라 페이지 번호에서 변환해 보낸다(국세청은 페이지 번호).
+
+    정렬은 사이트가 종류별로 해 준다. 최신순으로 여러 종류를 함께 찾으면 종류마다 받은
+    결과를 일자로 다시 합친다 — 그러지 않으면 앞 종류가 건수를 다 채워 뒤 종류의 더 최근
+    문서가 밀린다.
     """
+    if sort not in LOCAL_SORT:
+        raise NtsError(
+            ErrorCode.INVALID_INPUT,
+            f"지원하지 않는 지방세 정렬: {sort}",
+            hints=[f"가능한 값: {', '.join(LOCAL_SORT)}"],
+        )
     unknown = [k for k in kinds if k not in SOURCES]
     if unknown:
         raise NtsError(
@@ -149,8 +165,11 @@ async def search_local_documents(
 
     page = max(1, page)
     limit = min(50, max(1, limit))
-    # 사이트는 한 화면에 10건씩 낸다. 오프셋은 10의 배수로만 유효하다.
-    offset = (page - 1) * 10
+    # 원천은 10건 고정이며 도구의 page는 limit 단위다. 여러 종류의 최신순은
+    # 각 종류의 앞부분을 합친 뒤에만 전역 페이지 경계를 결정할 수 있다.
+    start = (page - 1) * limit
+    end = start + limit
+    merge_dates = sort == "latest" and len(kinds) > 1
 
     start_date = _site_date(date_from, default="1970.01.01", field="date_from")
     end_date = _site_date(date_to, default="", field="date_to")
@@ -160,39 +179,42 @@ async def search_local_documents(
     total = 0
     for kind in kinds:
         rows: list[dict[str, str]] = []
+        # 정확도순은 원천 종류별로 이어 붙인다. 지나간 종류도 총계는 필요하다.
+        first = 0 if merge_dates else max(0, start - total)
+        stop = end if merge_dates else max(0, end - total)
+        offset = first // 10 * 10
         next_offset = offset
-        count = 0
         while True:
             html = await search_html(
-                kind,
-                query=query or "",
-                tax_codes=tax_type_codes,
-                offset=next_offset,
-                date_from=start_date,
-                date_to=end_date,
-                doc_number_mode=doc_number_mode,
-                ttl=TTL.SEARCH,
+                kind, query=query or "", tax_codes=tax_type_codes, offset=next_offset,
+                date_from=start_date, date_to=end_date, doc_number_mode=doc_number_mode,
+                sort=LOCAL_SORT[sort], ttl=TTL.SEARCH,
             )
+            count = parse_total(html)
             page_rows = parse_rows(html)
-            if not rows:
-                count = parse_total(html) or len(page_rows)
+            if count > next_offset and not page_rows:
+                raise NtsError(ErrorCode.PARSE_ERROR, "지방세 목록 페이지를 읽지 못했습니다.")
             rows.extend(page_rows)
-
-            available = max(0, count - offset)
-            target = min(limit, available)
-            if not page_rows or len(rows) >= target:
-                break
             next_offset += 10
+            if next_offset >= min(count, stop):
+                break
 
         total += count
         per_kind.append({"kind": kind, "label": SOURCES[kind].label, "count": count})
-        items.extend(_summary(kind, r) for r in rows)
+        window = rows[first - offset:stop - offset]
+        items.extend(_summary(kind, r) for r in window)
+
+    if merge_dates:
+        # 안정 정렬 — 같은 날짜는 종류 순서와 사이트가 준 순서를 지킨다.
+        items.sort(key=lambda item: item.get("registrationDate") or "", reverse=True)
+        items = items[start:end]
 
     return {
         "total": total,
         "countsByKind": per_kind,
         "page": page,
         "limit": limit,
+        "sort": sort,
         "items": items[:limit],
     }
 
@@ -293,7 +315,12 @@ async def lookup_local_by_document_number(
     candidates: list[tuple[str, bool]] = []
     if parsed.serial:
         candidates.append((parsed.serial, True))
+    case = parse_doc_number(raw)
+    if case.type in ("조심", "국심") and case.year and case.category and case.serial:
+        prefix = f"{case.type}{case.year}{case.category}"
+        candidates.extend([(prefix + case.serial, False), (prefix + case.serial.zfill(4), False)])
     candidates.append((parsed.canonical, False))
+    candidates = list(dict.fromkeys(candidates))
 
     for kind in targets:
         for candidate, doc_mode in candidates:
@@ -304,13 +331,23 @@ async def lookup_local_by_document_number(
                 kinds=[kind], query=candidate, limit=10, doc_number_mode=doc_mode
             )
             for item in result["items"]:
-                if is_same_local_doc_number(item.get("documentNumber", ""), raw):
+                if is_same_local_doc_number(item.get("documentNumber", ""), raw) or (
+                    case.type in ("조심", "국심")
+                    and is_same_local_doc_number(item.get("documentNumber", ""), candidate)
+                ):
                     document = await get_local_document(
                         kind, item["documentId"],
                         relationship_num=item.get("relationshipNum"),
                         fallback_document_number=item.get("documentNumber"),
                         include_full_text=include_full_text, body_limit=body_limit,
                     )
+                    if parsed.date:
+                        try:
+                            cited = date(*map(int, parsed.date.strip(".").split("."))).isoformat()
+                        except (ValueError, TypeError):
+                            raise NtsError(ErrorCode.INVALID_INPUT, "문서번호에 포함된 날짜가 잘못되었습니다.")
+                        if document.get("registrationDate") != cited:
+                            document = {**document, "dateCheck": "mismatch", "citedDate": cited}
                     # 진단 메타데이터(triedQueries 등)는 NOT_FOUND 전용 — 성공에는 싣지 않는다.
                     return {
                         "found": True,

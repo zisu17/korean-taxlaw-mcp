@@ -15,7 +15,7 @@
     taxTitleStr   = 세목 코드를 `|` 로 이어 붙인 문자열
     startCount    = 오프셋(0, 10, 20 …). 국세청의 페이지 번호와 다르다
     startDate/endDate = YYYY.MM.DD
-    sort          = RANK
+    sort          = RANK(정확도순) | DATE(최신순) — 화면의 정렬 선택 상자와 같은 값
     searchField   = ALL
     range         = ALL
     detailSearchIsOnOff = on
@@ -205,6 +205,7 @@ async def search_html(
     date_from: str = "1970.01.01",
     date_to: str = "",
     doc_number_mode: bool = False,
+    sort: str = "RANK",
     ttl: float | None = None,
 ) -> str:
     """목록 화면에 검색을 POST 하고 렌더된 HTML 을 돌려준다."""
@@ -225,7 +226,7 @@ async def search_html(
         "collection": src.collection,
         "query": query,
         "startCount": str(max(0, offset)),
-        "sort": "RANK",
+        "sort": sort,
         "startDate": date_from,
         "endDate": date_to or "",
         "searchField": "ALL",
@@ -244,7 +245,10 @@ async def search_html(
         return html
 
     if ttl and ttl > 0:
-        key = f"olta:search:{kind}:{query}:{'|'.join(tax_codes or [])}:{offset}:{date_from}:{date_to}:{doc_number_mode}"
+        key = (
+            f"olta:search:{kind}:{query}:{'|'.join(tax_codes or [])}:{offset}:{date_from}:{date_to}"
+            f":{doc_number_mode}:{sort}"
+        )
         return await cache.wrap(key, ttl, run)
     return await run()
 

@@ -641,3 +641,20 @@ async def test_posted_date_filter_live() -> None:
 
     assert result["dateBasis"] == "posted"
     assert result["items"] and all(i["postedDate"] >= newest for i in result["items"])
+
+
+# ─── 지방세 정렬 ───────────────────────────────────────────────────────────────
+
+async def test_local_latest_sort_live() -> None:
+    """사이트의 정렬 선택값(DATE)이 그대로 먹는지. 같은 조건이면 건수는 정렬과 무관해야 한다."""
+    args = {"query": "취득세 중과", "type": "mois", "limit": 10}
+    label, by_rank = await call("search_local_tax_interpretations", args)
+    assert label == "OK", by_rank
+    label, by_date = await call("search_local_tax_interpretations", {**args, "sort": "latest"})
+    assert label == "OK", by_date
+
+    dates = [item["registrationDate"] for item in by_date["items"]]
+    assert dates == sorted(dates, reverse=True)
+    assert by_date["total"] == by_rank["total"]
+    assert (by_rank["sort"], by_date["sort"]) == ("relevance", "latest")
+    assert dates != [item["registrationDate"] for item in by_rank["items"]]

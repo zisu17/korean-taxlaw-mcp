@@ -69,6 +69,27 @@ async def test_olta_outage_cannot_be_cached_as_zero(monkeypatch):
     assert request.await_count == 2
 
 
+@pytest.mark.parametrize("sort", ["latest", "relevance"])
+async def test_local_pages_use_global_offset(monkeypatch, sort):
+    rows = {kind: [{"num": str(100 * group + i), "registrationDate": f"2026-11-{30-i:02d}"}
+                   for i in range(13)] for group, kind in enumerate(["interpretation", "moleg"], 1)}
+
+    async def fetch(kind, *, offset, **kwargs):
+        return rows[kind][offset:offset + 10]
+
+    monkeypatch.setattr(local_tax, "search_html", fetch)
+    monkeypatch.setattr(local_tax, "parse_total", lambda _: 13)
+    monkeypatch.setattr(local_tax, "parse_rows", lambda page: page)
+
+    async def ids(page, limit):
+        result = await local_tax.search_local_documents(kinds=list(rows), page=page, limit=limit, sort=sort)
+        return [i["documentId"] for i in result["items"]]
+
+    first, second, both = await ids(1, 9), await ids(2, 9), await ids(1, 18)
+    assert first + second == both
+    assert len(set(both)) == 18
+
+
 async def test_empty_html_preserves_attachment_metadata(monkeypatch):
     uid, fid = "200000000000000001", "300000000000000001"
     doc = {"dcmDVO": {"ntstDcmId": uid, "ntstDcmClCd": "08", "fleId": fid},

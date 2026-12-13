@@ -1089,7 +1089,11 @@ async def search_local_tax_interpretations(
     tax_type: Annotated[str | list[str] | None, Field(description="지방세 세목. 이름·별칭·코드 허용(취득세, 재산세, 11100 …)")] = None,
     date_from: Annotated[str | None, Field(description="등록일 시작 (YYYY-MM-DD)")] = None,
     date_to: Annotated[str | None, Field(description="등록일 종료 (YYYY-MM-DD)")] = None,
-    page: Annotated[int, Field(ge=1, description="페이지 번호(1부터). 한 페이지 10건.")] = 1,
+    sort: Annotated[
+        Literal["relevance", "latest"],
+        Field(description="relevance(기본, 정확도순) | latest(최신순)"),
+    ] = "relevance",
+    page: Annotated[int, Field(ge=1, description="페이지 번호(1부터). 페이지당 limit건.")] = 1,
     limit: Annotated[int, Field(ge=1, le=50, description="반환 개수")] = DEFAULT_SEARCH_LIMIT,
 ) -> str:
     if document_number and document_number.strip():
@@ -1110,7 +1114,7 @@ async def search_local_tax_interpretations(
 
     result = await search_local_documents(
         kinds=kinds, query=query, tax_type_codes=codes,
-        date_from=date_from, date_to=date_to, page=page, limit=limit,
+        date_from=date_from, date_to=date_to, page=page, limit=limit, sort=sort,
     )
     _check_page(result)
     if not result["items"]:
@@ -1147,6 +1151,10 @@ async def search_local_tax_decisions(
     tax_type: Annotated[str | list[str] | None, Field(description="지방세 세목")] = None,
     date_from: Annotated[str | None, Field(description="등록일 시작")] = None,
     date_to: Annotated[str | None, Field(description="등록일 종료")] = None,
+    sort: Annotated[
+        Literal["relevance", "latest"],
+        Field(description="relevance(기본, 정확도순) | latest(최신순)"),
+    ] = "relevance",
     page: Annotated[int, Field(ge=1)] = 1,
     limit: Annotated[int, Field(ge=1, le=50)] = DEFAULT_SEARCH_LIMIT,
 ) -> str:
@@ -1162,7 +1170,7 @@ async def search_local_tax_decisions(
 
     result = await search_local_documents(
         kinds=kinds, query=query, tax_type_codes=codes,
-        date_from=date_from, date_to=date_to, page=page, limit=limit,
+        date_from=date_from, date_to=date_to, page=page, limit=limit, sort=sort,
     )
     _check_page(result)
     if not result["items"]:
