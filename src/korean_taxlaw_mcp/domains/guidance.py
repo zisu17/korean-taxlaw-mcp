@@ -35,6 +35,7 @@ from ..html_text import html_to_text, truncate
 from ..model import AUTHORITY_LABEL, AuthorityLevel
 from ..query import format_date
 from ..rate_limit import upstream_limiter
+from . import execution_text
 from .special import attachment_url
 
 GUIDANCE_LABEL: dict[str, str] = {
@@ -362,6 +363,32 @@ async def _year_rows(book: dict[str, str]) -> list[dict[str, Any]]:
     return (payload or {}).get("exeBaseDVOList") or []
 
 
+async def printed_alias(
+    items: list[dict[str, Any]], pdf: dict[str, Any] | None, number: str,
+) -> dict[str, Any] | None:
+    """목차에서 ‘의’가 빠진 후보를 찾고 같은 판의 실제 표지와 제목으로 검증한다."""
+    if not pdf or not re.fullmatch(r"[\d의~-]+-\d+의\d+", number):
+        return None
+    prefix, suffix = number.rsplit("-", 1)
+    target = prefix + "-" + suffix.replace("의", "")
+    candidates = [i for i in items if i.get("number") == target and i.get("pdfPage")]
+    if len(candidates) != 1:
+        return None
+    item = candidates[0]
+    page = item["pdfPage"]
+    title = item["title"].partition(" ")[2].strip()
+    if not title:
+        return None
+    # 목차 번호로 추출했을 때 제목으로만 보완된 경우 printed_number가 설정된다.
+    got = await execution_text.fetch_item_text(
+        fle_id=pdf["fleId"], fle_sn=pdf["fleSn"], page=page, next_page=page,
+        number=target, title=title,
+    )
+    if got and got.start_page == page and got.printed_number == number:
+        return {**item, "numberInPdf": number}
+    return None
+
+
 async def get_execution_standards(
     *,
     law_name: str,
@@ -430,6 +457,11 @@ async def get_execution_standards(
             "publishedDate": format_date(edition.get("plcnDt")),
             "pageNote": "items[].pdfPage 는 이 PDF 의 쪽 번호입니다.",
         }
+    if not items and query and out.get("pdf"):
+        alias = await printed_alias(all_items, out["pdf"], normalize_item_number(query))
+        if alias and (not article or alias["number"].split("-")[0] == normalize_article(article)):
+            window = _window([alias], page, limit)
+            out.update(window)
     # 본문 부재 사유는 항목마다 반복하지 않고 응답에 한 번만 싣는다.
     # 최종 반환 items 기준으로 판단해야 '필터 결과가 전부 본문 없음' 인 경우를 놓치지 않는다.
     if any("text" not in i for i in window["items"]):

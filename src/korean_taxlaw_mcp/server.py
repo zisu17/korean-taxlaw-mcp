@@ -36,6 +36,7 @@ from .domains.guidance import (
     get_basic_rulings,
     get_execution_standards,
     normalize_item_number,
+    printed_alias,
     search_guidance,
 )
 from .domains.local_tax import (
@@ -840,6 +841,8 @@ async def get_tax_guidance(
     elif number:
         wanted = normalize_item_number(number)
         hit = next((i for i in items if i.get("number") == wanted), None)
+        if not hit and kind == "execution_standard":
+            hit = await printed_alias(items, result.get("pdf"), wanted)
     else:
         matches = [i for i in items if title and title in i["title"]]
         hit = matches[0] if matches else None
@@ -920,6 +923,9 @@ async def _execution_standard_text(
         extra["textUnavailableReason"] = execution_text.MARKER_MISSING
         return extra
 
+    if item.get("numberInPdf") and item["numberInPdf"] != got.printed_number:
+        extra["textUnavailableReason"] = "원문의 조항번호를 재확인하지 못했습니다."
+        return extra
     item["text"] = truncate(got.text, body_limit).text
     extra["textSource"] = {
         "from": "pdf",

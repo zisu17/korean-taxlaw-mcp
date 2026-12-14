@@ -90,6 +90,16 @@ async def test_local_pages_use_global_offset(monkeypatch, sort):
     assert len(set(both)) == 18
 
 
+@pytest.mark.parametrize("page, printed, matches", [(146, "44-0-3의2", True), (147, "44-0-3의2", False),
+                                                     (146, "44-0-3의3", False)])
+async def test_printed_alias_must_match_page_and_marker(monkeypatch, page, printed, matches):
+    text = execution_text.ItemText("본문", page, page, printed_number=printed)
+    monkeypatch.setattr(execution_text, "fetch_item_text", AsyncMock(return_value=text))
+    items = [{"number": "44-0-32", "title": "44-0-32 제목", "pdfPage": 146}]
+    hit = await guidance.printed_alias(items, {"fleId": "1", "fleSn": "2"}, "44-0-3의2")
+    assert bool(hit) == matches
+
+
 async def test_empty_html_preserves_attachment_metadata(monkeypatch):
     uid, fid = "200000000000000001", "300000000000000001"
     doc = {"dcmDVO": {"ntstDcmId": uid, "ntstDcmClCd": "08", "fleId": fid},
