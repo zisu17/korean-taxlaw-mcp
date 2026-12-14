@@ -100,6 +100,7 @@ MCP가 연결된 대화 창에서 일반 문장으로 요청하면 됩니다.
 ## 문서
 
 - [사용 가이드](docs/USAGE.md) — 도구 선택, 문서번호 조회, 응답과 오류 해석
+- [도구 설계와 성능 측정](docs/MCP_EFFICIENCY.md) — 세무 질문별 토큰 수, 원천 요청 수와 재현 방법
 - [설정 가이드](docs/CONFIGURATION.md) — 요청 보호, 캐시, 환경변수
 - [설치 가이드](docs/INSTALLATION.md) — 운영체제·클라이언트별 설치와 문제 해결
 - [개발 가이드](docs/DEVELOPMENT.md) — 개발 환경과 테스트

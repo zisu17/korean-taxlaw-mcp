@@ -31,6 +31,39 @@
 문서번호를 알고 있다면 `lookup_tax_document` 또는 `lookup_local_tax_document`부터
 사용하세요. 키워드 검색보다 빠르고 정확합니다.
 
+## 필요한 정보만 받기
+
+기존 호출은 그대로 사용할 수 있습니다. 제목이나 번호만 필요한 경우에만 요지를 생략하세요.
+관련성 판단에 요지가 필요하다면 처음부터 기본 검색을 쓰는 편이 유리합니다.
+
+| 목적 | 호출 예시 | 반환 범위 |
+|---|---|---|
+| 최신 심판례 목록 | `search_tax_decisions(query="명의신탁", type="tribunal", sort="latest", limit=5, brief=true)` | 순서·번호·제목·일자·ID 유지 |
+| 회신과 사실관계 | `lookup_tax_document(document_number="서면-2026-법규재산-0119", sections=["facts"])` | 요지·회신·결론에 사실관계 추가 |
+| 목차 탐색 | `search_tax_guidance(kind="basic_ruling", law_name="법인세법", brief=true)` | 본문까지 검색하되 목록에서 본문 생략 |
+| 두 자료 유형 조사 | `tax_research(question="주식 명의신탁 증여세", sources=["interpretation","decision"], include_guidance=false, limit_per_layer=3)` | 국세청 해석례와 불복 결정례를 각각 최대 3건 |
+| 인용 일자 확인 | `verify_tax_citations(text="조심2026지0370(2026.11.19.)", brief=true)` | 요지 생략. 문서 식별자·일자 판정·원문 링크 유지 |
+
+- `brief`는 `search_tax_interpretations`, `search_tax_decisions`, `search_tax_guidance`의 목록에서
+  `summary`와 `text`를 생략합니다. 번호를 지정해 단건 조회로 전환되면 `compact`를 사용합니다.
+  정비·공개 범위·첨부 경고는 유지됩니다. 통칙 목차에서 선택한 조항은 `kind`, `law_name`,
+  `revision_year`와 `item_id`를 `get_tax_guidance`에 전달하면 같은 판에서 확인할 수 있습니다.
+  번호를 이미 알면 `get_tax_guidance`로 바로 조회하세요.
+- 국세 `lookup_tax_document`와 `get_tax_document`는 기본이 `detail="full"`입니다.
+  `sections`를 지정하면 `detail`보다 우선해 `compact`에 해당 절만 추가합니다.
+  선택 가능한 값은 `facts`, `question`, `issue`, `claimantView`, `agencyView`, `reasoning`,
+  `relatedLawsText`, `preamble`입니다. `missingSections`는 추출하지 못한 절을 뜻합니다.
+  절이 없는 판례 등은 `sections`를 빼고 `detail="full"`, `include_full_text=true`로 확인하세요.
+  `body_limit`은 절별 글자 한도입니다. 응답 전체 토큰 수의 상한은 아닙니다.
+- `tax_research.sources`는 국세 문서 유형을 선택합니다. `interpretation`은 해석례,
+  `decision`은 적부·이의·심사·심판, `court`는 법원·헌재입니다. 생략하면 세 유형을 모두 조회합니다.
+  `include_guidance`가 기본통칙·집행기준을 별도로 제어합니다. 법령 층에는 여전히 외부 조회 안내가 남습니다.
+- `verify_tax_citations(brief=true)`는 지방세의 번호가 일치하고 목록에 날짜·제목·ID·주소가 있으면
+  `resolvedBy="olta_list"`로 표시합니다. 날짜가 없거나 인용과 다르면 상세도 조회합니다.
+  요지와 원문이 필요한 경우에는 기본 대조 결과와 상세 조회를 사용하세요.
+
+[설계 판단과 질문별 측정 결과](MCP_EFFICIENCY.md)를 참고하세요.
+
 ## 문서번호 조회 원칙
 
 띄어쓰기와 구분자 등 표기 차이는 정규화하지만, 일부만 일치하는 문서를 정답으로 반환하지 않습니다.
