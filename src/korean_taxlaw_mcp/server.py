@@ -24,7 +24,7 @@ from .config import DEFAULT_GUIDANCE_LIMIT, DEFAULT_SEARCH_LIMIT
 from .payload import prune
 from .codes import DECISION_RESULT, TAX_TYPE, TAX_TYPE_ALIAS
 from .doc_number import looks_like_document_number
-from .domains import maintenance
+from .domains import execution_text, maintenance
 from .domains.documents import (
     DECISION_CLASSES,
     INTERPRETATION_CLASSES,
@@ -35,6 +35,7 @@ from .domains.forms import search_forms
 from .domains.guidance import (
     get_basic_rulings,
     get_execution_standards,
+    normalize_item_number,
     search_guidance,
 )
 from .domains.local_tax import (
@@ -57,6 +58,7 @@ from .domains.special import (
 )
 from .domains.special import attachment_status as resolve_attachment_status
 from .errors import ErrorCode, NtsError, not_found
+from .html_text import truncate
 from .research import tax_research as run_tax_research
 from .routing import route_query
 
@@ -753,9 +755,12 @@ _AUTHORITY_WARNING = (
     name="search_tax_guidance",
     description=(
         "국세청 행정 해석기준을 검색한다. kind: basic_ruling(기본통칙, 조항 본문 포함) | "
-        "execution_standard(집행기준, 조항명 목차만 — 원본이 본문 미제공) | notice(고시) | "
-        "directive(훈령). 기본통칙·집행기준은 law_name 필수(예: '상속세 및 증여세법'). "
-        "법규가 아닌 내부 집행기준이다."
+        "execution_standard(집행기준, 조항번호·조항명·PDF 쪽 목차 — 조항 본문은 "
+        "get_tax_guidance 로 1건씩) | notice(고시) | directive(훈령). "
+        "기본통칙·집행기준은 law_name 필수(예: '상속세 및 증여세법'). "
+        "article 에 법 조문('제94조')을 주면 그 조문에 딸린 조항만, query 에 조항번호('94-0-2')를 "
+        "주면 그 조항을 찾는다. total 이 전체 건수이고 hasMore 가 true 면 page 를 올려 이어 받는다"
+        "(법인세법 기본통칙은 551건). 법규가 아닌 내부 집행기준이다."
     ),
 )
 @_envelope_errors
@@ -766,14 +771,20 @@ async def search_tax_guidance(
     ],
     law_name: Annotated[str | None, Field(description="기본통칙·집행기준에는 필수")] = None,
     revision_year: Annotated[str | None, Field(pattern=r"^\d{4}$", description="개정연도. 생략하면 최신본")] = None,
-    query: Annotated[str | None, Field(description="조항명·본문 키워드")] = None,
-    page: Annotated[int, Field(ge=1)] = 1,
-    limit: Annotated[int, Field(ge=1, le=300, description="반환 조항 수")] = DEFAULT_GUIDANCE_LIMIT,
+    query: Annotated[str | None, Field(description="조항명·본문 키워드(공백 구분은 AND) 또는 조항번호('94-0-2')")] = None,
+    article: Annotated[str | None, Field(description="법 조문으로 한정(예: '제94조', '59의2'). 기본통칙·집행기준 전용.")] = None,
+    page: Annotated[int, Field(ge=1, description="페이지 번호(1부터)")] = 1,
+    limit: Annotated[int, Field(ge=1, le=300, description="페이지당 조항 수")] = DEFAULT_GUIDANCE_LIMIT,
 ) -> str:
+    if article and kind in ("notice", "directive"):
+        raise NtsError(ErrorCode.INVALID_INPUT, "article 은 기본통칙·집행기준에만 쓸 수 있습니다.")
     result = await search_guidance(
         kind=kind, law_name=law_name, revision_year=revision_year,
-        query=query, page=page, limit=limit,
+        query=query, article=article, page=page, limit=limit,
     )
+    if result.get("pdf"):
+        result = {**result, "pdf": _public_pdf(result["pdf"])}
+    _check_page(result)
     if not result.get("items"):
         raise not_found(
             f"{kind} 조회 결과가 없습니다.",
@@ -785,11 +796,19 @@ async def search_tax_guidance(
     return _ok({"domain": "guidance", "authorityWarning": _AUTHORITY_WARNING, **result})
 
 
+def _public_pdf(pdf: dict[str, Any]) -> dict[str, Any]:
+    """응답에 싣는 PDF 정보 — 내부 파일 식별자는 주소에 이미 들어 있으므로 뺀다."""
+    return {k: v for k, v in pdf.items() if k in ("url", "publishedDate", "pageNote")}
+
+
 @mcp.tool(
     name="get_tax_guidance",
     description=(
-        "기본통칙 또는 세법집행기준의 특정 조항 1건을 가져온다. "
-        "search_tax_guidance 로 찾은 item_id, 또는 조항명 일부(title)로 지정한다."
+        "기본통칙 또는 세법집행기준의 특정 조항 1건을 **본문까지** 가져온다. "
+        "조항번호(number, 예: 기본통칙 '94-0-2'·집행기준 '21-0-2'), search_tax_guidance 로 찾은 "
+        "item_id, 또는 조항명 일부(title)로 지정한다. 집행기준 본문은 국세청이 배포한 연도별 "
+        "PDF 의 해당 쪽에서 발췌하며 textSource 에 PDF 주소·쪽 번호·발행일을 싣는다 — 발췌하지 "
+        "못하면 textUnavailableReason 으로 사유를 밝히고 본문을 만들지 않는다."
     ),
 )
 @_envelope_errors
@@ -798,30 +817,51 @@ async def get_tax_guidance(
     law_name: Annotated[str, Field(description="대상 법령명")],
     revision_year: Annotated[str | None, Field(pattern=r"^\d{4}$")] = None,
     item_id: Annotated[str | None, Field(description="조항 식별자(search 결과의 itemId)")] = None,
-    title: Annotated[str | None, Field(description="조항명 일부. item_id 를 모를 때 사용")] = None,
+    title: Annotated[str | None, Field(description="조항명 일부. item_id·number 를 모를 때 사용")] = None,
+    number: Annotated[str | None, Field(description="조항번호(예: '94-0-2', '94-0…2', '21-0-2')")] = None,
+    body_limit: Annotated[int | None, Field(ge=500, le=200_000, description="본문 최대 글자수(기본 30000)")] = None,
 ) -> str:
-    if not (item_id or title):
-        raise NtsError(ErrorCode.INVALID_INPUT, "item_id 또는 title 중 하나는 필요합니다.")
+    if not (item_id or title or number):
+        raise NtsError(ErrorCode.INVALID_INPUT, "item_id, number, title 중 하나는 필요합니다.")
 
-    result = (
-        await get_basic_rulings(law_name=law_name, revision_year=revision_year, limit=300)
-        if kind == "basic_ruling"
-        else await get_execution_standards(law_name=law_name, revision_year=revision_year, limit=300)
-    )
+    # 조항 1건을 고르는 호출이므로 전체 목록을 받는다. 여기서 앞부분만 받으면
+    # 뒤쪽 조항(법인세법 기본통칙 301번째 이후 등)은 존재해도 '없음'이 된다.
+    if kind == "basic_ruling":
+        result = await get_basic_rulings(law_name=law_name, revision_year=revision_year, limit=None)
+    else:
+        result = await get_execution_standards(
+            law_name=law_name, revision_year=revision_year, limit=None,
+            article_hint=normalize_item_number(number).split("-")[0] if number else None,
+        )
     items = result["items"]
-    hit = (
-        next((i for i in items if i.get("itemId") == item_id), None)
-        if item_id
-        else next((i for i in items if title and title in i["title"]), None)
-    )
+    others: list[str] = []
+    if item_id:
+        hit = next((i for i in items if i.get("itemId") == item_id), None)
+    elif number:
+        wanted = normalize_item_number(number)
+        hit = next((i for i in items if i.get("number") == wanted), None)
+    else:
+        matches = [i for i in items if title and title in i["title"]]
+        hit = matches[0] if matches else None
+        # 조항명 일부로 찾으면 여러 건이 걸릴 수 있다. 첫 건을 주되 나머지가 있음을 알린다.
+        others = [i["title"] for i in matches[1:6]]
     if not hit:
-        label = "기본통칙" if kind == "basic_ruling" else "집행기준"
-        target = f"itemId '{item_id}'" if item_id else f"제목에 '{title}' 를 포함한 조항"
+        label = "기본통칙" if kind == "basic_ruling" else "(세법집행기준)"
+        target = (
+            f"itemId '{item_id}'" if item_id
+            else f"조항번호 '{number}'" if number
+            else f"제목에 '{title}' 를 포함한 조항"
+        )
         raise not_found(
-            f"{law_name} {result['revisionYear']}년 {label} 에서 {target} 을 찾지 못했습니다.",
+            f"{result['lawName']} {result['revisionYear']}년판 {label} 에서 {target} 을 찾지 못했습니다."
+            if kind == "execution_standard"
+            else f"{law_name} {result['revisionYear']}년 {label} 에서 {target} 을 찾지 못했습니다.",
             [f"해당 연도 조항 수: {len(items)}. search_tax_guidance 로 조항명을 먼저 확인하세요."],
         )
     # 출처·권위 표기는 조항 1건 응답에도 유지한다 — 인용 근거가 없는 법문은 쓸 수 없다.
+    item = dict(hit)
+    if "text" in item and body_limit:
+        item["text"] = truncate(item["text"], body_limit).text
     payload: dict[str, Any] = {
         "kind": result.get("kind"),
         "authorityLevel": result.get("authorityLevel"),
@@ -829,11 +869,66 @@ async def get_tax_guidance(
         "sourceUrl": result.get("sourceUrl"),
         "lawName": result["lawName"],
         "revisionYear": result["revisionYear"],
-        "item": hit,
+        "item": item,
     }
-    if "text" not in hit and result.get("textUnavailableReason"):
-        payload["textUnavailableReason"] = result["textUnavailableReason"]
+    if others:
+        payload["otherMatches"] = others
+    if kind == "execution_standard":
+        payload.update(await _execution_standard_text(result, items, item, body_limit))
     return _ok(payload)
+
+
+async def _execution_standard_text(
+    result: dict[str, Any], items: list[dict[str, Any]], item: dict[str, Any],
+    body_limit: int | None,
+) -> dict[str, Any]:
+    """집행기준 조항 본문을 PDF 에서 발췌해 ``item`` 에 싣는다(제자리 수정).
+
+    발췌하지 못하면 사유만 돌려준다. PDF 를 받지 못한 것은 본문이 없다는 뜻이 아니므로
+    오류 봉투로 올리지 않고, 조항명·쪽 번호·PDF 주소는 그대로 준다.
+    """
+    pdf = result.get("pdf")
+    extra: dict[str, Any] = {}
+    if pdf:
+        extra["pdf"] = _public_pdf(pdf)
+    if not (pdf and item.get("number") and item.get("pdfPage")):
+        extra["textUnavailableReason"] = (
+            "이 판의 PDF 정보나 조항의 쪽 번호가 없어 본문을 발췌하지 못했습니다. "
+            "본문을 추측하지 마세요."
+        )
+        return extra
+
+    position = next(i for i, x in enumerate(items) if x.get("itemId") == item.get("itemId"))
+    following = next(
+        (x for x in items[position + 1:] if x.get("number") and x.get("pdfPage")), None
+    )
+    name = item["title"].split(" ", 1)[1] if " " in item["title"] else item["title"]
+    try:
+        got = await execution_text.fetch_item_text(
+            fle_id=pdf["fleId"], fle_sn=pdf["fleSn"], number=item["number"],
+            page=item["pdfPage"], next_page=following["pdfPage"] if following else None,
+            title=name,
+        )
+    except NtsError as exc:
+        extra["textUnavailableReason"] = (
+            exc.message if exc.code == ErrorCode.DETAIL_NOT_AVAILABLE
+            else f"집행기준 PDF 를 읽지 못했습니다([{exc.code}] {exc.message}). "
+                 "본문이 없다는 뜻이 아닙니다 — pdf.url 의 pdfPage 쪽에서 확인하세요."
+        )
+        return extra
+    if got is None:
+        extra["textUnavailableReason"] = execution_text.MARKER_MISSING
+        return extra
+
+    item["text"] = truncate(got.text, body_limit).text
+    extra["textSource"] = {
+        "from": "pdf",
+        "pages": [got.start_page, got.end_page],
+        "note": execution_text.EXTRACTION_NOTE,
+        **({"numberInPdf": got.printed_number} if got.printed_number else {}),
+        **({"mayIncludeFollowingText": True} if got.open_ended else {}),
+    }
+    return extra
 
 
 # ─────────────────────────────────────────────────────────────────────────────

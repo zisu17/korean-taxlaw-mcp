@@ -24,7 +24,7 @@ import sys
 
 from korean_taxlaw_mcp.action_client import call_action, close_client
 from korean_taxlaw_mcp.codes import collection_for
-from korean_taxlaw_mcp.domains import maintenance
+from korean_taxlaw_mcp.domains import execution_text, maintenance
 from korean_taxlaw_mcp.olta_client import SOURCES as OLTA_SOURCES
 from korean_taxlaw_mcp.olta_client import close_client as close_olta_client
 from korean_taxlaw_mcp.olta_client import detail_html, search_html
@@ -80,6 +80,14 @@ MAINTENANCE_IDS: tuple[str, ...] = (
     "200000000000000076",  # 정비 예정
 )
 
+#: 집행기준 PDF 의 쪽 텍스트 발췌. ``guidance_exec_items`` 와 같은 판(상속증여세 2024)에서
+#: 앞·끝 조항이 걸친 쪽만 뽑는다. PDF 자체(수 MB)는 저장하지 않는다.
+EXEC_PDF = {
+    "name": "guidance_exec_pdf_pages",
+    "fleId": "300000000001103854",
+    "fleSn": "953420",
+    "pages": (22, 23, 24, 25, 26, 27, 28, 206, 207, 208, 209, 210),
+}
 
 #: 행정 해석기준·서식·코드표
 ACTION_CASES: list[tuple[str, str, dict]] = [
@@ -216,6 +224,21 @@ async def main() -> int:
                 print(f"  ✓ {'maintenance_list':30s} {size:>9,}B  {len(rows)}건 발췌")
         except Exception as exc:  # noqa: BLE001
             print(f"  ✗ {'maintenance_list':30s} {type(exc).__name__}: {exc}")
+            failed += 1
+
+    print("\n── 집행기준 PDF 쪽 텍스트 (발췌) ──")
+    if wanted(EXEC_PDF["name"]):
+        try:
+            book = await execution_text._book(EXEC_PDF["fleId"], EXEC_PDF["fleSn"])
+            pages = {str(n): book.page_text(n) for n in EXEC_PDF["pages"]}
+            size = _write(EXEC_PDF["name"], {
+                "fleId": EXEC_PDF["fleId"], "fleSn": EXEC_PDF["fleSn"],
+                "pageCount": book.page_count, "pages": pages,
+            })
+            total += 1
+            print(f"  ✓ {EXEC_PDF['name']:30s} {size:>9,}B  {len(pages)}쪽 / 전체 {book.page_count}쪽")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  ✗ {EXEC_PDF['name']:30s} {type(exc).__name__}: {exc}")
             failed += 1
 
     await close_client()

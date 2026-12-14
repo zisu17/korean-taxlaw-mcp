@@ -13,9 +13,13 @@
     ASISTF001MR01 {ntarClCd, ntstSjtClCd:"All", …}   → 고시(01)·훈령(03)
 
 기본통칙은 조항 본문(``ntstTextCntn``)이 함께 오지만 집행기준은 목차만 온다
-(실측: 483건 전부 ``ntstTextCntn`` 공백). 집행기준 본문은
-연도별 PDF 로만 배포되므로, 여기서는 목차·조항명과 PDF 파일 식별자까지만
-제공하고 본문을 지어내지 않는다.
+(실측: 483건 전부 ``ntstTextCntn`` 공백). 집행기준 본문은 연도별 PDF 로만 배포된다.
+목차 행의 ``srtOrdr`` 가 그 PDF 의 쪽 번호이고 연도 행에 PDF 식별자(``fleId``·``fleSn``)가
+있으므로, 조항 본문은 :mod:`~korean_taxlaw_mcp.domains.execution_text` 가 해당 쪽에서
+발췌한다. 이 모듈은 목차·조항번호·쪽·PDF 주소까지만 책임진다.
+
+조항 수는 원본이 한 번에 전량 준다(실측: 법인세법 기본통칙 551건, 소득세법 381건).
+여기서 임의로 잘라내지 않고 ``page``·``limit`` 으로 끝까지 넘길 수 있게 한다.
 """
 
 from __future__ import annotations
@@ -23,13 +27,15 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ..action_client import call_action
+from ..action_client import call_action, get_client
 from ..cache import TTL, cache
 from ..config import NTS_ORIGIN
 from ..errors import ErrorCode, NtsError, not_found
 from ..html_text import html_to_text, truncate
 from ..model import AUTHORITY_LABEL, AuthorityLevel
 from ..query import format_date
+from ..rate_limit import upstream_limiter
+from .special import attachment_url
 
 GUIDANCE_LABEL: dict[str, str] = {
     "basic_ruling": "국세 기본통칙",
@@ -46,8 +52,8 @@ _URL: dict[str, str] = {
 }
 
 EXECUTION_STANDARD_UNAVAILABLE = (
-    "국세법령정보시스템은 세법집행기준의 조항 본문을 목록 응답으로 제공하지 않습니다"
-    "(연도별 PDF 로만 배포). 조항명만 확인된 상태이며 본문을 추측하지 마세요."
+    "세법집행기준 목록에는 조항 본문이 없습니다(연도별 PDF 로만 배포). 조항 본문은 "
+    "get_tax_guidance(kind='execution_standard') 로 1건씩 조회하세요. 본문을 추측하지 마세요."
 )
 
 #: 세법집행기준 대상 목록.
@@ -55,6 +61,9 @@ EXECUTION_STANDARD_UNAVAILABLE = (
 #: 사이트는 이 목록을 정적 스크립트(``/js/common/common_st.js`` 의 ``exeBaseStttList``)에
 #: 박아두고 있어 조회 액션이 없다. 그래서 실측값을 상수로 옮겨왔다.
 #: ``ntstPlcnBkId`` 는 연도 목록 조회에 반드시 필요하다.
+#:
+#: 이 값은 사이트가 바꾼다(실측: 조세특례제한법의 ``ntstPlcnBkId`` 가 바뀌어 연도 목록이
+#: 0건으로 왔다). 그래서 연도 목록이 비면 :func:`_refresh_books` 가 스크립트를 다시 읽는다.
 EXECUTION_STANDARD_BOOKS: list[dict[str, str]] = [
     {"ntstBscId": "100000000000001586", "ntstPlcnBkId": "511100000000000001", "ntstNm": "국세기본법 집행기준"},
     {"ntstBscId": "100000000000001585", "ntstPlcnBkId": "511100000000000002", "ntstNm": "국세징수법 집행기준"},
@@ -70,7 +79,7 @@ EXECUTION_STANDARD_BOOKS: list[dict[str, str]] = [
     {"ntstBscId": "100000000000013931", "ntstPlcnBkId": "511100000000000009", "ntstNm": "주류면허법 집행기준"},
     {"ntstBscId": "100000000000000621", "ntstPlcnBkId": "511100000000000010", "ntstNm": "증권거래세 집행기준"},
     {"ntstBscId": "100000000000001571", "ntstPlcnBkId": "510000000000000448", "ntstNm": "부가가치세 집행기준"},
-    {"ntstBscId": "100000000000001584", "ntstPlcnBkId": "511100000000000011", "ntstNm": "조세특례제한법 집행기준"},
+    {"ntstBscId": "100000000000001584", "ntstPlcnBkId": "510000000000000823", "ntstNm": "조세특례제한법 집행기준"},
 ]
 
 
@@ -119,31 +128,159 @@ def _pick(pool: list[dict[str, str]], law_name: str) -> dict[str, str]:
     )
 
 
+#: 법령명 → 집행기준 발간물. 집행기준은 법령이 아니라 세목 단위로 묶여 이름이 다르다
+#: ("법인세법" 의 집행기준은 "법인세 집행기준"). 키는 :func:`_norm` 을 거친 형태다.
+_EXECUTION_BOOK_BY_LAW = {
+    "법인세법": "법인세 집행기준",
+    "부가가치세법": "부가가치세 집행기준",
+    "상속세증여세법": "상속증여세 집행기준",
+    "국제조세조정에관한법률": "국제조세 집행기준",
+    "종합부동산세법": "종합부동산세 집행기준",
+    "개별소비세법": "개별소비세 집행기준",
+    "인지세법": "인지세 집행기준",
+    "주세법": "주세 집행기준",
+    "증권거래세법": "증권거래세 집행기준",
+    "주류면허등에관한법률": "주류면허법 집행기준",
+}
+#: 소득세법은 집행기준이 둘로 나뉜다. 양도소득세 집행기준이 제88조~제118조를 맡는다(실측).
+_TRANSFER_INCOME_ARTICLES = range(88, 119)
+
+
+def resolve_execution_book(law_name: str, article: str | None = None) -> dict[str, str] | None:
+    """법령명(또는 발간물 이름)과 조문으로 집행기준 발간물을 고른다. 못 고르면 None."""
+    needle = _norm(law_name)
+    if needle in ("소득세법", "소득세"):
+        leading = re.match(r"\d+", normalize_article(article))
+        if not leading:
+            return None
+        name = (
+            "양도소득세 집행기준" if int(leading.group()) in _TRANSFER_INCOME_ARTICLES
+            else "종합소득세 집행기준"
+        )
+    else:
+        name = _EXECUTION_BOOK_BY_LAW.get(needle, law_name)
+    try:
+        return _pick(EXECUTION_STANDARD_BOOKS, name)
+    except NtsError:
+        return None
+
+
+def _pick_book(law_name: str, article: str | None) -> dict[str, str]:
+    book = resolve_execution_book(law_name, article)
+    if book:
+        return book
+    if _norm(law_name) in ("소득세법", "소득세"):
+        raise not_found(
+            "소득세법의 집행기준은 '종합소득세 집행기준'과 '양도소득세 집행기준'으로 나뉩니다.",
+            ["law_name 에 둘 중 하나를 지정하거나, article(조문)·조항번호를 함께 주세요."],
+        )
+    return _pick(EXECUTION_STANDARD_BOOKS, law_name)  # 대상 목록을 담은 NOT_FOUND 를 올린다
+
+
 def _years(rows: list[dict[str, Any]]) -> list[str]:
     seen = {str(r.get("rgtYr") or "").strip() for r in rows}
     return sorted((y for y in seen if y), key=lambda y: -int(y))
 
 
-def _parse_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """조항 행 → ``{title, itemId, text?}``. 캐시에 실리는 값이므로 호출자는
-    이 목록과 항목 dict 를 **변경하지 않고** 필터·슬라이스로만 써야 한다."""
+#: 조항번호. 기본통칙은 "94-0…2", 집행기준은 "55의2-92의2-1"·"75~75의9-0-1" 꼴이다.
+_ITEM_NUMBER = re.compile(r"^(\d[\d의\-…·.~∼ㆍ]*\d)(?=\s|【|$)")
+
+
+def normalize_item_number(value: str | None) -> str:
+    """조항번호 비교형. 말줄임표·가운뎃점·마침표를 하이픈으로 접는다.
+
+    기본통칙 원문은 "94-0…2" 로 쓰지만 사용자는 "94-0-2"·"94-0...2" 로 적는다.
+    """
+    s = re.sub(r"\s+", "", str(value or ""))
+    s = re.sub(r"(?:…|\.{2,}|·|ㆍ|\.)", "-", s).replace("∼", "~")
+    return re.sub(r"-{2,}", "-", s).strip("-")
+
+
+def normalize_article(value: str | None) -> str:
+    """법 조문 표기 → 조항번호의 첫 마디. "제59조의2" → "59의2"."""
+    return re.sub(r"[제조\s]", "", str(value or ""))
+
+
+def _parse_items(rows: list[dict[str, Any]], *, with_page: bool = False) -> list[dict[str, Any]]:
+    """조항 행 → ``{title, number?, itemId, text?, pdfPage?}``. 캐시에 실리는 값이므로
+    호출자는 이 목록과 항목 dict 를 **변경하지 않고** 필터·슬라이스로만 써야 한다."""
     items: list[dict[str, Any]] = []
     for r in rows:
         title = re.sub(r"\s+", " ", str(r.get("ntstTextNm") or "")).strip()
         text = html_to_text(str(r.get("ntstTextCntn") or ""))
         entry: dict[str, Any] = {"title": title}
+        numbered = _ITEM_NUMBER.match(title)
+        if numbered and "-" in normalize_item_number(numbered.group(1)):
+            entry["number"] = normalize_item_number(numbered.group(1))
         if r.get("ntstExrBaseSn"):
             entry["itemId"] = str(r["ntstExrBaseSn"])
         if text:
             entry["text"] = truncate(text).text
+        if with_page and str(r.get("srtOrdr") or "").strip().isdigit():
+            # 집행기준 목차의 정렬순서는 연도별 PDF 의 쪽 번호다(실측)
+            entry["pdfPage"] = int(r["srtOrdr"])
         items.append(entry)
     return items
 
 
+def _select(
+    items: list[dict[str, Any]], *, query: str | None, article: str | None, search_text: bool
+) -> list[dict[str, Any]]:
+    """조항 필터. 검색어는 공백으로 나눈 낱말이 **모두** 들어 있어야 한다.
+
+    조항번호를 넣으면("94-0-2") 번호로 먼저 맞춘다.
+    """
+    out = items
+    wanted_article = normalize_article(article)
+    if wanted_article:
+        out = [i for i in out if i.get("number", "").split("-")[0] == wanted_article]
+    needle = (query or "").strip()
+    if not needle:
+        return out
+    as_number = normalize_item_number(needle)
+    if re.fullmatch(r"\d[\d의~\-]*", as_number) and "-" in as_number:
+        by_number = [i for i in out if i.get("number") == as_number]
+        if by_number:
+            return by_number
+    terms = needle.split()
+
+    def hit(item: dict[str, Any]) -> bool:
+        haystack = item["title"] + (" " + item.get("text", "") if search_text else "")
+        return all(term in haystack for term in terms)
+
+    return [i for i in out if hit(i)]
+
+
+def _window(items: list[dict[str, Any]], page: int, limit: int | None) -> dict[str, Any]:
+    """전체 건수와 이번에 반환한 범위를 함께 밝힌다 — 잘린 목록을 전부로 오해하지 않게."""
+    total = len(items)
+    if limit is None:
+        return {"total": total, "items": items}
+    page = max(1, page)
+    limit = max(1, limit)
+    window = items[(page - 1) * limit: page * limit]
+    return {
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "hasMore": page * limit < total,
+        "items": window,
+    }
+
+
 async def get_basic_rulings(
-    *, law_name: str, revision_year: str | None = None, query: str | None = None, limit: int = 40
+    *,
+    law_name: str,
+    revision_year: str | None = None,
+    query: str | None = None,
+    article: str | None = None,
+    page: int = 1,
+    limit: int | None = 40,
 ) -> dict[str, Any]:
-    """기본통칙 조회. 연도를 생략하면 가장 최근 개정연도를 쓴다."""
+    """기본통칙 조회. 연도를 생략하면 가장 최근 개정연도를 쓴다.
+
+    ``limit=None`` 이면 조건에 맞는 조항 전부를 돌려준다(조항 1건을 고르는 호출용).
+    """
     law = _pick(await list_basic_ruling_laws(), law_name)
 
     years_payload = await call_action(
@@ -172,32 +309,88 @@ async def get_basic_rulings(
         f"parsed:basic_ruling:{law['ntstBscId']}:{year}", TTL.GUIDANCE, produce
     )
 
-    if query:
-        needle = query.strip()
-        items = [i for i in items if needle in i["title"] or needle in i.get("text", "")]
+    items = _select(items, query=query, article=article, search_text=True)
 
     return {
         **_header("basic_ruling"),
         "lawName": law["ntstNm"],
         "revisionYear": year,
         "availableYears": available,
-        "total": len(items),
-        "items": items[: max(1, min(300, limit))],
+        **_window(items, page, limit),
     }
 
 
-async def get_execution_standards(
-    *, law_name: str, revision_year: str | None = None, query: str | None = None, limit: int = 60
-) -> dict[str, Any]:
-    """세법집행기준 목차 조회. 본문은 원본이 주지 않으므로 조항명까지만."""
-    book = _pick(EXECUTION_STANDARD_BOOKS, law_name)
+_BOOK_ENTRY = re.compile(
+    r"ntstBscId\s*:\s*[\"'](\d+)[\"']\s*,\s*ntstPlcnBkId\s*:\s*[\"'](\d+)[\"']\s*,"
+    r"\s*ntstNm\s*:\s*[\"']([^\"']+)[\"']"
+)
 
-    years_payload = await call_action(
+
+async def _refresh_books() -> list[dict[str, str]]:
+    """사이트 스크립트에서 집행기준 대상 목록을 다시 읽는다. 실패하면 빈 목록."""
+
+    async def produce() -> list[dict[str, str]]:
+        if not upstream_limiter.take(1).ok:
+            return []
+        try:
+            client = await get_client()
+            response = await client.get(
+                f"{NTS_ORIGIN}/js/common/common_st.js",
+                headers={"referer": _URL["execution_standard"], "accept": "*/*"},
+            )
+            script = response.text if response.status_code == 200 else ""
+        except Exception:  # noqa: BLE001 — 보조 경로다. 실패해도 상수로 계속 간다.
+            return []
+        start = script.find("exeBaseStttList")
+        if start < 0:
+            return []
+        block = script[start: script.find("];", start) + 1 or None]
+        return [
+            {"ntstBscId": a, "ntstPlcnBkId": b, "ntstNm": name.strip()}
+            for a, b, name in _BOOK_ENTRY.findall(block)
+        ]
+
+    return await cache.wrap("execution_standard:books", TTL.STATIC, produce)
+
+
+async def _year_rows(book: dict[str, str]) -> list[dict[str, Any]]:
+    payload = await call_action(
         "ASISTE001MR03",
         {"ntstBscId": book["ntstBscId"], "ntstPlcnBkId": book["ntstPlcnBkId"]},
         ttl=TTL.GUIDANCE,
     )
-    year_rows = (years_payload or {}).get("exeBaseDVOList") or []
+    return (payload or {}).get("exeBaseDVOList") or []
+
+
+async def get_execution_standards(
+    *,
+    law_name: str,
+    revision_year: str | None = None,
+    query: str | None = None,
+    article: str | None = None,
+    article_hint: str | None = None,
+    page: int = 1,
+    limit: int | None = 60,
+) -> dict[str, Any]:
+    """세법집행기준 목차 조회. 조항 본문은 ``execution_text`` 가 PDF 에서 발췌한다.
+
+    ``article_hint`` 는 목록을 거르지 않고 발간물을 고르는 데만 쓴다(소득세법 → 종합/양도).
+    """
+    # 조항번호로 찾는 경우 번호의 첫 마디가 조문이다 — 발간물을 고르는 단서로 쓴다
+    numbered = re.match(r"\d[\d의]*(?=-)", normalize_item_number(query))
+    book = _pick_book(
+        law_name, article or article_hint or (numbered.group() if numbered else None)
+    )
+
+    year_rows = await _year_rows(book)
+    if not _years(year_rows):
+        # 상수의 발간물 식별자가 낡았을 수 있다. 사이트 스크립트의 현재값으로 한 번 더 본다.
+        current = next(
+            (b for b in await _refresh_books() if b["ntstBscId"] == book["ntstBscId"]), None
+        )
+        if current and current["ntstPlcnBkId"] != book["ntstPlcnBkId"]:
+            book = current
+            year_rows = await _year_rows(book)
     available = _years(year_rows)
     if not available:
         raise not_found(f"'{book['ntstNm']}' 의 개정연도 목록이 비어 있습니다.")
@@ -212,30 +405,37 @@ async def get_execution_standards(
         payload = await call_action(
             "ASISTE001MR02", {"ntstBscId": book["ntstBscId"], "rgtYr": year}, ttl=TTL.GUIDANCE
         )
-        return _parse_items((payload or {}).get("exeBaseDVOList") or [])
+        return _parse_items((payload or {}).get("exeBaseDVOList") or [], with_page=True)
 
-    items = await cache.wrap(
+    all_items = await cache.wrap(
         f"parsed:execution_standard:{book['ntstBscId']}:{year}", TTL.GUIDANCE, produce
     )
-
-    if query:
-        needle = query.strip()
-        items = [i for i in items if needle in i["title"]]
-    items = items[: max(1, min(300, limit))]
+    items = _select(all_items, query=query, article=article, search_text=False)
+    window = _window(items, page, limit)
 
     out: dict[str, Any] = {
         **_header("execution_standard"),
         "lawName": book["ntstNm"],
         "revisionYear": year,
         "availableYears": available,
-        "total": len(items),
-        "items": items,
+        **window,
     }
+    # 해당 연도판 PDF. 조항 본문 발췌와 원문 확인의 출처다.
+    edition = next((r for r in year_rows if str(r.get("rgtYr") or "").strip() == year), None)
+    if edition and edition.get("fleId") and edition.get("fleSn") is not None:
+        out["pdf"] = {
+            "url": attachment_url(str(edition["fleId"]), str(edition["fleSn"])),
+            "fleId": str(edition["fleId"]),
+            "fleSn": str(edition["fleSn"]),
+            "publishedDate": format_date(edition.get("plcnDt")),
+            "pageNote": "items[].pdfPage 는 이 PDF 의 쪽 번호입니다.",
+        }
     # 본문 부재 사유는 항목마다 반복하지 않고 응답에 한 번만 싣는다.
     # 최종 반환 items 기준으로 판단해야 '필터 결과가 전부 본문 없음' 인 경우를 놓치지 않는다.
-    if any("text" not in i for i in items):
+    if any("text" not in i for i in window["items"]):
         out["textUnavailableReason"] = EXECUTION_STANDARD_UNAVAILABLE
     return out
+
 
 
 async def get_notices_or_directives(
@@ -288,6 +488,7 @@ async def search_guidance(
     law_name: str | None = None,
     revision_year: str | None = None,
     query: str | None = None,
+    article: str | None = None,
     page: int = 1,
     limit: int | None = None,
 ) -> dict[str, Any]:
@@ -309,8 +510,10 @@ async def search_guidance(
         )
     if kind == "basic_ruling":
         return await get_basic_rulings(
-            law_name=law_name, revision_year=revision_year, query=query, limit=limit or 40
+            law_name=law_name, revision_year=revision_year, query=query, article=article,
+            page=page, limit=limit or 40,
         )
     return await get_execution_standards(
-        law_name=law_name, revision_year=revision_year, query=query, limit=limit or 60
+        law_name=law_name, revision_year=revision_year, query=query, article=article,
+        page=page, limit=limit or 60,
     )

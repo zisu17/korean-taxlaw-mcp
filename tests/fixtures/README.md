@@ -23,6 +23,7 @@ fixture가 유실되면 `tests/test_parsers.py`와 `tests/test_tools.py`는 이�
 |---|---|
 | `maintenance_list.json.gz` | 세법해석정비 목록 1천여 건 중 10건. 삭제·유지·삭제 예정, 문서 ID가 없는 사례를 고루 담았다 |
 | `detail_deleted_ruling.json.gz` | 정비로 삭제되어 검색에는 없지만 문서 ID로는 열리는 예규의 상세 응답 |
+| `guidance_exec_pdf_pages.json.gz` | 상속증여세 집행기준 2024년판 PDF의 일부 쪽(22~28, 206~210)에서 뽑은 텍스트. PDF 파일 자체는 저장하지 않는다 |
 
 ## fixture를 저장하는 이유
 

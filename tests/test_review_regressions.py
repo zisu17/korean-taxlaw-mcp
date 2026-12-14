@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from korean_taxlaw_mcp import action_client, olta_client
-from korean_taxlaw_mcp.domains import documents, guidance, local_tax, lookup, maintenance
+from korean_taxlaw_mcp.domains import documents, execution_text, guidance, local_tax, lookup, maintenance
 from korean_taxlaw_mcp.errors import ErrorCode, NtsError
 
 from .test_tools import call

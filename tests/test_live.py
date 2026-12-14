@@ -643,6 +643,55 @@ async def test_posted_date_filter_live() -> None:
     assert result["items"] and all(i["postedDate"] >= newest for i in result["items"])
 
 
+# ─── 기본통칙 · 집행기준 ───────────────────────────────────────────────────────
+
+async def test_basic_rulings_live_past_the_300th() -> None:
+    args = {"kind": "basic_ruling", "law_name": "법인세법", "limit": 50}
+    label, page7 = await call("search_tax_guidance", {**args, "page": 7})
+
+    assert label == "OK", page7
+    assert page7["total"] > 300, page7["total"]
+    assert len(page7["items"]) == 50
+    numbered = next(i for i in page7["items"] if i.get("number"))
+
+    label, one = await call(
+        "get_tax_guidance", {"kind": "basic_ruling", "law_name": "법인세법", "number": numbered["number"]}
+    )
+    assert label == "OK", one
+    assert one["item"]["itemId"] == numbered["itemId"]
+
+
+async def test_every_execution_standard_book_live_has_editions() -> None:
+    """발간물 식별자가 바뀌면 연도 목록이 0건이 된다(조세특례제한법에서 실제로 있었다)."""
+    from korean_taxlaw_mcp.domains.guidance import EXECUTION_STANDARD_BOOKS, _year_rows, _years
+
+    # 발간물마다 요청 1회 — 15건이라 기본 요청 한도(버스트 20) 안에서 끝난다
+    for book in EXECUTION_STANDARD_BOOKS:
+        rows = await _year_rows(book)
+        assert _years(rows), f"{book['ntstNm']}: 연도 목록이 비었다(발간물 식별자 변경?)"
+        newest = max(rows, key=lambda r: str(r.get("rgtYr") or ""))
+        assert newest.get("fleId") and newest.get("fleSn") is not None, book["ntstNm"]
+
+
+async def test_execution_standard_item_body_live() -> None:
+    """PDF 에서 해당 조항만 발췌한다. PDF 틀이 바뀌면 여기서 먼저 깨진다."""
+    label, data = await call(
+        "get_tax_guidance",
+        {"kind": "execution_standard", "law_name": "법인세법", "title": "벌과금 등의 손금불산입"},
+    )
+
+    assert label == "OK", data
+    assert data["lawName"] == "법인세 집행기준"
+    item = data["item"]
+    assert "text" in item, data.get("textUnavailableReason")
+    assert "벌과금" in item["text"] and "손금에 산입하지 아니한다" in item["text"]
+    assert "집행기준" not in item["text"]  # 표지·머리글이 섞이지 않는다
+    assert len(item["text"]) < 3000  # 옆 조항까지 끌려오지 않는다
+    first, last = data["textSource"]["pages"]
+    assert first <= item["pdfPage"] + 2 and last >= first
+    assert "downloadFile.do?fleId=" in data["pdf"]["url"]
+
+
 # ─── 지방세 정렬 ───────────────────────────────────────────────────────────────
 
 async def test_local_latest_sort_live() -> None:
