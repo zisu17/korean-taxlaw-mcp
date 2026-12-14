@@ -1,0 +1,49 @@
+{
+  "manifest_version": "0.4",
+  "name": "korean-taxlaw-mcp",
+  "display_name": "한국 세법 자료 검색",
+  "version": "2.1.0",
+  "description": "국세청과 지방세 법령정보시스템의 세법해석례·결정례·판례 원문을 검색합니다.",
+  "author": {
+    "name": "korean-taxlaw-mcp",
+    "url": "https://github.com/zisu17/korean-taxlaw-mcp"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zisu17/korean-taxlaw-mcp.git"
+  },
+  "documentation": "https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/USAGE.md",
+  "server": {
+    "type": "uv",
+    "entry_point": "src/mcpb_server.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": ["run", "--directory", "${__dirname}", "src/mcpb_server.py"]
+    }
+  },
+  "tools": [
+    {"name": "lookup_tax_document", "description": "문서번호로 국세청 문서를 정확히 조회합니다."},
+    {"name": "search_tax_interpretations", "description": "국세청 세법해석례를 검색합니다."},
+    {"name": "search_tax_decisions", "description": "국세청 판례와 결정례를 검색합니다."},
+    {"name": "get_tax_document", "description": "국세청 문서의 본문을 조회합니다."},
+    {"name": "search_tax_guidance", "description": "기본통칙·집행기준·고시·훈령을 검색합니다."},
+    {"name": "get_tax_guidance", "description": "기본통칙 또는 집행기준 조항을 조회합니다."},
+    {"name": "search_tax_forms", "description": "국세 법령서식과 별표를 검색합니다."},
+    {"name": "search_taxlaw", "description": "국세청 자료를 통합 검색합니다."},
+    {"name": "tax_research", "description": "세무 쟁점의 근거 자료를 유형별로 모읍니다."},
+    {"name": "verify_tax_citations", "description": "인용한 문서번호·사건번호의 실존·일자·정비 상태를 대조합니다."},
+    {"name": "search_local_tax_interpretations", "description": "지방세 유권해석을 검색합니다."},
+    {"name": "search_local_tax_decisions", "description": "지방세 결정례와 판례를 검색합니다."},
+    {"name": "lookup_local_tax_document", "description": "문서번호로 지방세 문서를 정확히 조회합니다."}
+  ],
+  "keywords": ["tax", "korea", "national-tax", "local-tax", "legal-research"],
+  "license": "MIT",
+  "privacy_policies": [
+    "https://taxlaw.nts.go.kr/cm/USECMI022P.do",
+    "https://www.olta.re.kr/privatePolicy.do?seq=6"
+  ],
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {"python": ">=3.11"}
+  }
+}
