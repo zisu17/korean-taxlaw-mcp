@@ -1153,6 +1153,12 @@ async def search_taxlaw(
     description=(
         "세무 쟁점 하나의 근거를 층별로 모은다: 기본통칙→집행기준→해석례→불복 결정례→판례·헌재. "
         "각 층에 authorityLevel 을 붙인다. 법률적 판단은 하지 않으며 근거 수집만 한다. "
+        "**keywords 에 쟁점을 법률용어로 옮긴 검색어 2~5개를 중요한 순서로 줄 것** — 주지 않으면 "
+        "질문에서 낱말을 기계적으로 잘라 쓴다. 검색어 전체를 AND 로 찾고, 결과가 모자라면 "
+        "기본적으로 조건을 완화한다(relax=false로 해제). 그 내역을 층의 searches 에 남긴다(조건을 푼 뒤 들어온 항목은 "
+        "matchedBy 로 표시). 층마다 원본 적합도 상위 결과 안에서 검색어가 제목·요지에 그대로 든 "
+        "문서를 앞에 둔다. article 을 주면 그 조문에 딸린 통칙·집행기준을 먼저 고르고, 법령 층의 "
+        "followUp 에 부칙(적용례·과세기간별 특례) 확인 호출을 싣는다. "
         "법령 본문은 korean-law-mcp 를 쓸 것."
     ),
 )
@@ -1161,13 +1167,18 @@ async def tax_research(
     question: Annotated[str, Field(min_length=2, description="세무 쟁점 질문(자연어)")],
     tax_type: Annotated[str | None, Field(description="세목을 알면 지정(정확도 향상)")] = None,
     law: Annotated[str | None, Field(description="관련 법령명을 알면 지정")] = None,
-    article: Annotated[str | None, Field(description="관련 조문을 알면 지정")] = None,
+    article: Annotated[str | None, Field(description="관련 조문을 알면 지정(예: '제59조의2')")] = None,
+    keywords: Annotated[
+        list[str] | None,
+        Field(max_length=8, description="검색어(법률용어) 목록. 중요한 순서로 2~5개 권장. 주면 질문의 자동 추출을 대신한다."),
+    ] = None,
     limit_per_layer: Annotated[int, Field(ge=1, le=20, description="층별 결과 수")] = 5,
     include_guidance: Annotated[bool, Field(description="기본통칙·집행기준 포함 여부")] = True,
+    relax: Annotated[bool, Field(description="국세 해석례·결정례·판례 검색의 조건 완화 허용. false는 전체 키워드 AND만 사용")] = True,
 ) -> str:
     outcome = await run_tax_research(
-        question=question, tax_type=tax_type, law=law, article=article,
-        limit_per_layer=limit_per_layer, include_guidance=include_guidance,
+        question=question, tax_type=tax_type, law=law, article=article, keywords=keywords,
+        limit_per_layer=limit_per_layer, include_guidance=include_guidance, relax=relax,
     )
     return _ok(outcome)
 

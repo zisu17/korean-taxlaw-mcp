@@ -709,6 +709,38 @@ async def test_execution_standard_item_body_live() -> None:
     assert "downloadFile.do?fleId=" in data["pdf"]["url"]
 
 
+# ─── tax_research ──────────────────────────────────────────────────────────────
+
+async def test_tax_research_live_keeps_the_issue_word() -> None:
+    label, data = await call(
+        "tax_research",
+        {"question": "특수관계인 간 부동산 저가양수 시 부당행위계산 부인의 시가 산정",
+         "law": "법인세법", "article": "제52조", "limit_per_layer": 3},
+    )
+
+    assert label == "OK", data
+    keywords = data["extracted"]["keywords"]
+    assert "시가" in keywords and len(keywords) >= 5, keywords
+    layers = {L["layer"]: L for L in data["layers"]}
+    assert layers["세법집행기준"]["target"].startswith("법인세 집행기준")
+    assert all(i["number"].startswith("52-") for i in layers["세법집행기준"]["items"])
+    assert layers["국세청 해석례"]["status"] == "found"
+
+
+async def test_tax_research_live_hands_over_the_supplementary_provisions() -> None:
+    label, data = await call(
+        "tax_research",
+        {"question": "자녀세액공제 2026 귀속 연령 기준", "law": "소득세법", "article": "제59조의2",
+         "keywords": ["자녀세액공제"], "limit_per_layer": 3},
+    )
+
+    assert label == "OK", data
+    statute = next(L for L in data["layers"] if L["layer"].startswith("법률"))
+    assert statute["followUp"][0]["arguments"] == {"lawName": "소득세법", "jo": "부칙"}
+    rulings = next(L for L in data["layers"] if L["layer"] == "국세청 해석례")
+    assert any("자녀세액공제" in i["title"] + i.get("summary", "") for i in rulings["items"])
+
+
 # ─── 지방세 정렬 ───────────────────────────────────────────────────────────────
 
 async def test_local_latest_sort_live() -> None:

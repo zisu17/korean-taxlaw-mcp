@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
-from korean_taxlaw_mcp import action_client, citations, olta_client
+from korean_taxlaw_mcp import action_client, citations, olta_client, research
 from korean_taxlaw_mcp.domains import documents, execution_text, guidance, local_tax, lookup, maintenance
 from korean_taxlaw_mcp.errors import ErrorCode, NtsError
 
@@ -160,6 +160,17 @@ async def test_empty_html_preserves_attachment_metadata(monkeypatch):
     assert result["bodyUnavailable"]
     assert result["attachments"][0]["availabilityCheck"] == "metadata_only"
     assert result["attachments"][0]["downloadUrl"].endswith(f"fleId={fid}&fleSn=123")
+
+
+async def test_strict_research_keeps_late_keyword_and_reports_omissions(monkeypatch):
+    search = AsyncMock(return_value={"items": [], "total": 0})
+    monkeypatch.setattr(research, "search_documents", search)
+    out = await research.tax_research(question="법인 부동산 취득 매매 증여 양도 명의신탁",
+                                      include_guidance=False, relax=False)
+    assert "명의신탁" in out["extracted"]["keywords"]
+    assert out["extracted"]["omittedKeywords"] and not out["extracted"]["allowRelaxation"]
+    assert search.await_count == 3
+    assert all(c.kwargs["match"] == "all" for c in search.await_args_list)
 
 
 @pytest.mark.parametrize("source", ["nts", "olta"])

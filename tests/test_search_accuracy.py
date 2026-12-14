@@ -224,3 +224,160 @@ async def test_detail_separates_production_and_posting_dates(upstream) -> None:
     assert document["productionDate"] == "2021-06-16"  # 회신일
     assert document["registrationDate"] == "2021-06-16"  # 같은 값의 이전 이름
     assert document["postedDate"] == "2021-08-02"  # 시스템 수록일
+
+
+# ─── tax_research: 검색어 ─────────────────────────────────────────────────────
+
+def test_issue_words_late_in_the_question_are_kept() -> None:
+    """이전에는 앞의 3개만 썼고, '시가'는 조사('가')를 뗀 뒤 한 글자라 버려졌다."""
+    words = research._keywords("특수관계인 간 부동산 저가양수 시 부당행위계산 부인의 시가 산정")
+
+    assert words == ["특수관계인", "부동산", "저가양수", "부당행위계산", "부인", "시가"]
+
+
+@pytest.mark.parametrize(
+    ("word", "kept"),
+    [
+        ("시가", "시가"), ("시가를", "시가"), ("양도", "양도"), ("한도", "한도"), ("한도를", "한도"),
+        ("초과", "초과"), ("대가", "대가"), ("평가", "평가"), ("근로", "근로"), ("결과가", "결과"),
+        ("법인의", "법인"), ("부인의", "부인"), ("세액공제는", "세액공제"), ("과세", "과세"),
+    ],
+)
+def test_particles_are_stripped_without_breaking_tax_terms(word: str, kept: str) -> None:
+    assert research._strip_particle(word) == kept
+
+
+def test_search_plan_relaxes_step_by_step() -> None:
+    assert research._search_plan([]) == []
+    assert [m for _q, m, _l in research._search_plan(["시가"])] == ["all"]
+    assert [(q, m) for q, m, _l in research._search_plan(["저가양수", "시가"])] == [
+        ("저가양수 시가", "all"), ("저가양수 시가", "any"),
+    ]
+    plan = research._search_plan(["특수관계인", "부동산", "저가양수", "부당행위계산", "시가"])
+    assert [(q, m) for q, m, _l in plan] == [
+        ("특수관계인 부동산 저가양수 부당행위계산 시가", "all"),
+        ("특수관계인 부동산 저가양수", "all"),
+        ("특수관계인 부동산 저가양수 부당행위계산 시가", "any"),
+    ]
+
+
+def test_items_naming_the_keywords_in_title_or_gist_come_first() -> None:
+    assert research._keyword_hits({"title": "저가양수 시 시가", "summary": ""}, ["저가양수", "시가", "감정"]) == 2
+    assert research._keyword_hits({"title": "무관", "summary": "감정가액"}, ["저가양수", "시가", "감정"]) == 1
+
+
+def _layer(data: dict, name: str) -> dict:
+    return next(layer for layer in data["layers"] if layer["layer"].startswith(name))
+
+
+async def test_caller_keywords_replace_the_automatic_extraction(upstream) -> None:
+    upstream.default_search = "search_written"
+
+    label, data = await call(
+        "tax_research",
+        {"question": "아이 공제 몇 살부터 되나요", "keywords": ["자녀세액공제", " 연령 ", "자녀세액공제"],
+         "include_guidance": False},
+    )
+
+    assert label == "OK"
+    assert data["extracted"]["keywords"] == ["자녀세액공제", "연령"]
+    assert data["extracted"]["keywordSource"] == "caller"
+    assert upstream.searches()[0]["icldVcbCtl"] == ["자녀세액공제", "연령"]
+
+
+async def test_narrow_search_is_relaxed_and_the_relaxation_is_disclosed(upstream) -> None:
+    """전체 AND 가 0건이면 OR 로 다시 찾는다. 조건을 푼 결과임을 항목과 층에 남긴다."""
+    upstream.search_payload["저가양수|시가"] = load("search_written")
+
+    _, data = await call(
+        "tax_research", {"question": "쟁점", "keywords": ["저가양수", "시가"], "include_guidance": False}
+    )
+
+    rulings = _layer(data, "국세청 해석례")
+    assert rulings["status"] == "found"
+    assert rulings["total"] == 0  # 좁은 조건의 건수
+    assert rulings["relaxed"] is True
+    assert [(s["query"], s["match"], s["total"] > 0) for s in rulings["searches"]] == [
+        ("저가양수 시가", "all", False), ("저가양수 시가", "any", True),
+    ]
+    assert all(item["matchedBy"].startswith("검색어 중 하나 이상") for item in rulings["items"])
+
+
+async def test_sufficient_narrow_search_is_not_relaxed(upstream) -> None:
+    upstream.default_search = "search_written"  # 층별 요청 건수(2건)를 채운다
+
+    _, data = await call(
+        "tax_research",
+        {"question": "쟁점", "keywords": ["저가양수", "시가"], "include_guidance": False,
+         "limit_per_layer": 2},
+    )
+
+    rulings = _layer(data, "국세청 해석례")
+    assert len(rulings["items"]) == 2
+    assert "searches" not in rulings and "relaxed" not in rulings
+    assert [p["icldVcbCtl"] for p in upstream.searches()] == [["저가양수", "시가"]] * 3  # 층마다 1회
+    assert all("matchedBy" not in item for item in rulings["items"])
+    assert len({item["ntstDcmId"] for item in rulings["items"]}) == len(rulings["items"])
+
+
+async def test_relaxed_results_do_not_repeat_documents(upstream) -> None:
+    narrow = deepcopy(load("search_written"))
+    narrow["body"] = narrow["body"][:1]
+    upstream.search_payload["저가양수 시가"] = narrow
+    upstream.search_payload["저가양수|시가"] = load("search_written")  # 같은 문서 포함
+
+    _, data = await call(
+        "tax_research", {"question": "쟁점", "keywords": ["저가양수", "시가"], "include_guidance": False}
+    )
+
+    rulings = _layer(data, "국세청 해석례")
+    ids = [item["ntstDcmId"] for item in rulings["items"]]
+    assert len(ids) == len(set(ids)) == 2
+    assert "matchedBy" not in rulings["items"][0] and "matchedBy" in rulings["items"][1]
+
+
+async def test_statute_layer_hands_over_the_supplementary_provisions_check(upstream) -> None:
+    """조문만 읽으면 과세기간별 특례를 놓친다(소득세법 제59조의2 의 연령 기준이 그 예).
+    부칙은 이 서버의 범위가 아니므로 확인할 호출을 넘긴다."""
+    _, data = await call(
+        "tax_research",
+        {"question": "자녀세액공제 2026 귀속 연령 기준", "law": "소득세법", "article": "제59조의2",
+         "include_guidance": False},
+    )
+
+    statute = _layer(data, "법률")
+    assert statute["status"] == "not_covered"
+    assert "소득세법 제59조의2" in statute["message"]
+    (follow_up,) = statute["followUp"]
+    assert follow_up["provider"] == "korean-law-mcp" and follow_up["tool"] == "get_law_text"
+    assert follow_up["arguments"] == {"lawName": "소득세법", "jo": "부칙"}
+    assert "적용 시점을 단정하지 마세요" in follow_up["reason"]
+
+
+async def test_guidance_layers_follow_the_cited_article(upstream) -> None:
+    """법령명이 집행기준 발간물 이름과 달라도(상속세 및 증여세법 ↔ 상속증여세 집행기준)
+    찾고, 조문이 있으면 그 조문에 딸린 조항을 고른다."""
+    _, data = await call(
+        "tax_research",
+        {"question": "상속재산의 범위", "law": "상속세 및 증여세법", "article": "제2조"},
+    )
+
+    rulings = _layer(data, "기본통칙")
+    standards = _layer(data, "세법집행기준")
+    assert rulings["selectedBy"] == standards["selectedBy"] == "제2조 관련 조항"
+    assert all(i["number"].startswith("2-") for i in rulings["items"] + standards["items"])
+    assert standards["target"].startswith("상속증여세 집행기준")
+    assert "get_tax_guidance" in standards["note"]  # 집행기준 본문은 1건씩 따로 받는다
+    assert rulings["totalInSource"] == 156
+
+
+async def test_guidance_layers_match_all_keywords_before_any(upstream) -> None:
+    _, data = await call(
+        "tax_research",
+        {"question": "쟁점", "law": "상속세 및 증여세법", "keywords": ["상속재산", "범위"]},
+    )
+
+    rulings = _layer(data, "기본통칙")
+    assert rulings["selectedBy"] == "전체 검색어 포함"
+    assert all("상속재산" in i["title"] + i.get("text", "") and "범위" in i["title"] + i.get("text", "")
+               for i in rulings["items"])
