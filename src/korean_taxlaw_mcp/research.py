@@ -30,9 +30,7 @@ from .model import AuthorityLevel
 from .payload import drop_empty
 
 DISCLAIMER = (
-    "원문 검색 결과 모음이며 법률적 판단이 아닙니다. 층별 authorityLevel(법규·행정해석·"
-    "결정례·판례)의 효력 차이를 구분하고, 적용시점을 별도 확인하세요. "
-    "검색 결과에 없는 내용을 추론으로 채우지 마세요."
+    "법률적 판단은 제공하지 않습니다. 원문·근거별 효력과 적용시점을 확인하세요."
 )
 
 #: 조사·어미를 걷어내고 핵심 낱말만 남긴다. 사이트 검색은 공백=AND 라 과하면 0건이 된다.
@@ -125,6 +123,10 @@ def _keywords(question: str, limit: int | None = _AUTO_KEYWORD_LIMIT) -> list[st
             continue
         if w not in out:
             out.append(w)
+    return _select_keywords(out, limit)
+
+
+def _select_keywords(out: list[str], limit: int | None) -> list[str]:
     if limit is not None and len(out) > limit:
         # 긴 복합어를 우선하되 실제 요청에서는 원래의 어순을 유지한다.
         chosen = set(sorted(out, key=len, reverse=True)[:limit])
@@ -232,6 +234,7 @@ async def tax_research(
     limit_per_layer: int = 5,
     include_guidance: bool = True,
     relax: bool = True,
+    sources: list[str] | None = None,
 ) -> dict[str, Any]:
     codes, names = _infer_tax_types(question, tax_type)
     # 세목 필터는 **사용자가 명시했을 때만** 적용한다. 질문에서 추정한 세목을 필터로
@@ -242,8 +245,9 @@ async def tax_research(
     # 검색어는 호출자가 준 것을 우선한다. 쟁점을 법률용어로 옮기는 일은 질문을 이해하는
     # 쪽이 더 잘한다 — 여기서의 자동 추출은 낱말 자르기일 뿐이다.
     explicit_keywords = _clean_keywords(keywords)
-    keywords = explicit_keywords or _keywords(question)
-    omitted = [] if explicit_keywords else [w for w in _keywords(question, None) if w not in keywords]
+    candidates = [] if explicit_keywords else _keywords(question, None)
+    keywords = explicit_keywords or _select_keywords(candidates, _AUTO_KEYWORD_LIMIT)
+    omitted = [w for w in candidates if w not in keywords]
     law_refs = (
         [{"lawName": law, **({"article": article} if article else {})}] if law else _extract_law_refs(question)
     )
@@ -280,12 +284,18 @@ async def tax_research(
 
     # 2) 기본통칙 / 세법집행기준 — 법령명이 필요하므로 추정된 대상이 있을 때만
     if include_guidance:
-        try:
-            ruling_laws = [x["ntstNm"] for x in await list_basic_ruling_laws()]
-        except Exception:
-            ruling_laws = []
+        ruling_laws: list[str] | None = []
+        if law_refs or names:
+            try:
+                ruling_laws = [x["ntstNm"] for x in await list_basic_ruling_laws()]
+            except Exception as exc:
+                layers.append(_layer("기본통칙", AuthorityLevel.NTS_GUIDANCE, provider="NTS",
+                                     status="error", message=str(exc)))
+                ruling_laws = None
         for kind, layer_name in (("basic_ruling", "기본통칙"), ("execution_standard", "세법집행기준")):
             pool = ruling_laws if kind == "basic_ruling" else [b["ntstNm"] for b in EXECUTION_STANDARD_BOOKS]
+            if pool is None:
+                continue
             target = None
             if kind == "execution_standard":
                 # 집행기준은 세목 단위 발간물이라 법령명과 이름이 다르다(법인세법 → 법인세 집행기준)
@@ -329,8 +339,9 @@ async def tax_research(
                         selectedBy=how if picked else None,
                         matched=matched, totalInSource=len(pool_items), items=picked,
                         note=(
-                            "조항명만 있습니다. 본문은 get_tax_guidance(kind='execution_standard', "
-                            "item_id=…) 로 조회하세요." if kind == "execution_standard" and picked else None
+                            "목차만 제공. 본문은 get_tax_guidance(kind='execution_standard', "
+                            f"law_name='{full['lawName']}', revision_year='{full['revisionYear']}', item_id=…)"
+                            if kind == "execution_standard" and picked else None
                         ),
                     )
                 )
@@ -341,11 +352,12 @@ async def tax_research(
                 )
 
     # 3~4) 국세청 해석례 + 불복 결정례 + 판례
-    plan: list[tuple[str, list[str], AuthorityLevel]] = [
-        ("국세청 해석례", list(INTERPRETATION_CLASSES), AuthorityLevel.NTS_RULING),
-        ("불복 결정례(적부·이의·심사·심판)", ["05", "06", "07", "08"], AuthorityLevel.ADJUDICATION),
-        ("법원 판례·헌재 결정", ["09", "10"], AuthorityLevel.COURT_CASE),
-    ]
+    available = {
+        "interpretation": ("국세청 해석례", list(INTERPRETATION_CLASSES), AuthorityLevel.NTS_RULING),
+        "decision": ("불복 결정례(적부·이의·심사·심판)", ["05", "06", "07", "08"], AuthorityLevel.ADJUDICATION),
+        "court": ("법원 판례·헌재 결정", ["09", "10"], AuthorityLevel.COURT_CASE),
+    }
+    plan = [entry for name, entry in available.items() if sources is None or name in sources]
 
     attempts = _search_plan(keywords)
     if not relax:
@@ -430,6 +442,8 @@ async def tax_research(
         "omittedKeywords": omitted, "allowRelaxation": relax,
         "lawReferences": law_refs,
     }
+    if sources:
+        extracted["sources"] = [name for name in available if name in sources]
     if filter_codes:
         extracted["taxTypeFilterApplied"] = filter_codes
     else:

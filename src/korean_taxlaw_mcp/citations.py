@@ -94,8 +94,7 @@ _LOCAL_DEPARTMENT_HINT = ("지방", "부동산세제")
 _LOCAL_AGENCIES = ("행정안전부", "행정자치부")
 
 CONTENT_NOTE = (
-    "existence=confirmed 는 문서번호가 원천에 실재한다는 뜻일 뿐, 인용한 내용이 원문과 "
-    "일치한다는 뜻이 아닙니다. 요지(summary)와 원문을 인용 문장과 직접 대조하세요."
+    "confirmed는 번호가 실재한다는 뜻입니다. 인용한 내용이 원문과 일치한다는 뜻이 아닙니다. 원문을 대조하세요."
 )
 
 
@@ -347,24 +346,25 @@ def _route(citation: Citation) -> list[tuple[str, list[str] | None]]:
     return [local, ("national", None)] if _is_local_first(citation) else [("national", None), local]
 
 
-async def _check_local(citation: Citation, kinds: list[str] | None) -> dict[str, Any]:
-    # 본문은 필요 없다. 지방세 조회는 일치 문서의 상세를 함께 가져오므로 본문만 줄인다.
+async def _check_local(citation: Citation, kinds: list[str] | None, *, brief: bool) -> dict[str, Any]:
     number = citation.number.replace("-", "") if citation.kind == "tribunal" else citation.number
     outcome = await lookup_local_by_document_number(
-        number, kinds=kinds, include_full_text=False, body_limit=500
+        number, kinds=kinds, include_full_text=False, body_limit=500,
+        metadata_only=brief, cited_date=citation.cited_date,
     )
     if not outcome["found"]:
         return {"existence": "not_found", "source": "olta"}
     document = outcome["document"]
     return {
         "existence": "confirmed", "source": "olta", "document": _brief(document),
+        **({"resolvedBy": "olta_list"} if outcome.get("resolvedBy") == "olta_list" else {}),
         **_date_check(citation, document.get("registrationDate")),
         # 지방세 원천에는 유권해석 정비 목록이 없다. 추정하지 않는다.
         "maintenance": {"status": "not_applicable"},
     }
 
 
-async def _check(citation: Citation) -> dict[str, Any]:
+async def _check(citation: Citation, *, brief: bool = False) -> dict[str, Any]:
     if citation.kind == "invalid":
         return {"existence": "unverified", "followUp": ["번호 전체의 형식과 일련번호 자릿수를 확인하세요."]}
     last: dict[str, Any] = {"existence": "not_found"}
@@ -376,7 +376,7 @@ async def _check(citation: Citation) -> dict[str, Any]:
         searched.append("nts" if where == "national" else "olta")
         try:
             result = await (
-                _check_national(citation) if where == "national" else _check_local(citation, kinds)
+                _check_national(citation) if where == "national" else _check_local(citation, kinds, brief=brief)
             )
         except NtsError as exc:
             # 조회 실패는 부존재가 아니다. 다른 원천을 마저 보되 실패 사실을 남긴다.
@@ -414,7 +414,7 @@ async def _check(citation: Citation) -> dict[str, Any]:
 
 
 async def verify_citations(
-    *, citations: list[str] | None = None, text: str | None = None
+    *, citations: list[str] | None = None, text: str | None = None, brief: bool = False
 ) -> dict[str, Any]:
     targets = []
     for index, entry in enumerate(citations or []):
@@ -440,7 +440,7 @@ async def verify_citations(
     async def guarded(citation: Citation) -> dict[str, Any]:
         async with gate:
             try:
-                return await _check(citation)
+                return await _check(citation, brief=brief)
             except Exception as exc:  # noqa: BLE001 — 한 건의 예외로 전체를 잃지 않는다
                 return {
                     "existence": "unverified",
@@ -464,6 +464,8 @@ async def verify_citations(
         status = (verdict.get("maintenance") or {}).get("status")
         if status in ("deleted", "deletion_scheduled"):
             follow_up.append("세법해석정비로 삭제(예정)된 해석입니다. 현행 근거로 쓰지 말고 유지사례를 확인하세요.")
+        if brief and "document" in verdict:
+            verdict["document"].pop("summary", None)
         if verdict["existence"] == "confirmed":
             verdict["contentCheck"] = "not_checked"
         items.append(drop_empty({

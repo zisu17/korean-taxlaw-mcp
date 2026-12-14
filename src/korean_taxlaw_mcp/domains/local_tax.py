@@ -293,6 +293,17 @@ async def get_local_document(
     return drop_empty(out)
 
 
+def _has_citation_metadata(item: dict[str, Any], cited_date: str | None) -> bool:
+    """목록에 일자가 없거나 인용과 다를 때는 상세를 확인한다."""
+    if not all(item.get(k) for k in ("documentId", "documentNumber", "title", "sourceUrl")):
+        return False
+    try:
+        registered = date.fromisoformat(item.get("registrationDate") or "").isoformat()
+    except ValueError:
+        return False
+    return not cited_date or registered == cited_date
+
+
 async def lookup_local_by_document_number(
     raw: str,
     *,
@@ -300,6 +311,8 @@ async def lookup_local_by_document_number(
     include_full_text: bool = True,
     body_limit: int | None = None,
     similar_limit: int = DEFAULT_SIMILAR_LIMIT,
+    metadata_only: bool = False,
+    cited_date: str | None = None,
 ) -> dict[str, Any]:
     """문서번호로 지방세 문서를 찾는다. **정확히 일치할 때만** found.
 
@@ -335,6 +348,10 @@ async def lookup_local_by_document_number(
                     case.type in ("조심", "국심")
                     and is_same_local_doc_number(item.get("documentNumber", ""), candidate)
                 ):
+                    # 인용 대조에서는 번호가 일치하고 출처와 일자까지 제공된 행만 바로 쓴다.
+                    if metadata_only and not parsed.date and _has_citation_metadata(item, cited_date):
+                        return {"found": True, "exactMatch": True, "kind": kind,
+                                "document": item, "resolvedBy": "olta_list"}
                     document = await get_local_document(
                         kind, item["documentId"],
                         relationship_num=item.get("relationshipNum"),

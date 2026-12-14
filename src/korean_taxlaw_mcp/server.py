@@ -68,21 +68,11 @@ mcp = FastMCP(
     name=SERVER_NAME,
     version=__version__,
     instructions=(
-        "한국 세법 자료를 출처 원본에서 직접 조회하는 서버입니다. 두 층을 담당합니다.\n"
-        "· 국세 — 국세청 국세법령정보시스템(taxlaw.nts.go.kr): 예규·불복결정례·기본통칙·"
-        "집행기준·고시·훈령·서식. 도구는 search_tax_* / lookup_tax_document.\n"
-        "· 지방세 — 한국지방세연구원 지방세 법령정보시스템(olta.re.kr): 행정안전부 유권해석, "
-        "조세심판원·감사원·법원·헌재 결정례. 도구는 search_local_tax_* / lookup_local_tax_document.\n"
-        "취득세·재산세·자동차세·주민세·지방소득세·등록면허세 등은 **지방세**이므로 "
-        "search_local_tax_* 를 쓰고, 양도소득세·법인세·부가가치세·상속증여세 등은 국세 도구를 씁니다.\n"
-        "법률·시행령·시행규칙 본문과 부칙·시행일·연혁은 다루지 않습니다(법제처 기반 "
-        "korean-law-mcp 사용). 문서번호를 알고 있으면 항상 lookup 도구를 먼저 쓰세요.\n"
-        "예규를 인용하기 전에 응답의 maintenance(세법해석정비)를 확인하세요 — deleted 는 "
-        "삭제된 해석이며, not_listed 는 '목록에 없음'일 뿐 유효성 보증이 아닙니다. "
-        "여러 인용을 한꺼번에 대조하려면 verify_tax_citations 를 쓰세요.\n"
-        "조세심판원 결정은 국세청 수록이 결정일보다 늦습니다. 찾지 못하면 응답의 "
-        "alternateSource 대로 korean-law-mcp 에서 다시 찾으세요. "
-        "조회 결과에 없는 내용은 절대 추측·생성하지 마세요."
+        "국세는 국세청, 지방세(취득·재산·자동차·주민·지방소득·등록면허세)는 local 도구로 조회합니다. "
+        "번호는 lookup, 여러 인용은 verify_tax_citations, 키워드는 search, 복수 근거 조사는 tax_research. "
+        "목록은 지원 시 brief=true, 상세는 ID로 조회하세요. 국세 해석례는 maintenance를 확인하세요. deleted는 삭제, "
+        "not_listed는 유효성 보증이 아닙니다. 문서 미조회와 원천 장애를 구분하고 원문을 추측하지 마세요. "
+        "법령 본문·부칙·시행일은 korean-law-mcp, 미수록 결정은 alternateSource를 따르세요."
     ),
 )
 
@@ -127,8 +117,29 @@ _COMPACT_DROP = frozenset({
 })
 
 
-def _compact_document(doc: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in doc.items() if k not in _COMPACT_DROP}
+_Sections = Annotated[
+    list[Literal["facts", "question", "claimantView", "agencyView", "issue", "reasoning",
+                 "relatedLawsText", "preamble"]] | None,
+    Field(min_length=1, description="지정 시 compact에 해당 절만 추가"),
+]
+_Brief = Annotated[bool, Field(description="목록에서 요지·본문 생략")]
+
+
+def _compact_document(doc: dict[str, Any], sections: list[str] | None = None) -> dict[str, Any]:
+    out = {k: v for k, v in doc.items() if k not in _COMPACT_DROP or (sections and k in sections)}
+    missing = [key for key in dict.fromkeys(sections or []) if key not in out]
+    if missing:
+        out["missingSections"] = missing
+        out["sectionNote"] = "해당 절을 구분하지 못했습니다. sections를 빼고 full로 원문을 확인하세요."
+    return out
+
+
+def _list_view(result: dict[str, Any], brief: bool) -> dict[str, Any]:
+    # 통칙 원문은 캐시를 공유한다. 검색과 순위 결정을 마친 뒤 응답용 복사본만 줄인다.
+    if not brief or not result.get("items"):
+        return result
+    items = [{k: v for k, v in item.items() if k not in ("summary", "text")} for item in result["items"]]
+    return {**result, "items": items, "brief": True}
 
 
 def _ok(payload: dict[str, Any]) -> str:
@@ -264,6 +275,7 @@ async def _run_special_search(
     limit: int,
     unresolved: list[str],
     attachment_status_on: bool = False,
+    brief: bool = False,
 ) -> str:
     """공용 액션을 쓰지 않는 문서구분(11·13·14) 검색.
 
@@ -313,7 +325,7 @@ async def _run_special_search(
     payload: dict[str, Any] = {"domain": domain, **result}
     if unresolved:
         payload["unresolvedTaxTypes"] = unresolved
-    return _ok(payload)
+    return _ok(_list_view(payload, brief))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -322,36 +334,26 @@ async def _run_special_search(
 
 @mcp.tool(
     name="lookup_tax_document",
-    description=(
-        "문서번호로 국세청 문서(해석례·판례·결정례 자동 판별)를 **정확히 일치할 때만** "
-        "본문까지 반환한다. 표기 편차('서면 2026 법규재산 0119' 등)는 자동 정규화한다. "
-        "동일 번호가 여러 건이면 context_query로 주제를 구분하며, 확정할 수 없으면 "
-        "AMBIGUOUS_DOCUMENT_NUMBER를 반환한다. "
-        "없으면 NOT_FOUND — similarDocuments 는 번호가 일부 겹치는 별개 문서이며 정답이 아니다. "
-        "해석례에는 maintenance(세법해석정비 상태: deleted=삭제된 해석 | deletion_scheduled | "
-        "maintained | not_listed=목록에 없음, 유효성 보증 아님 | unknown=확인 실패)가 붙는다. "
-        "정비로 삭제돼 검색에서 빠진 예규도 정비 목록을 통해 연다(resolvedBy='maintenance_list'). "
-        "조세심판원 결정을 찾지 못하면 alternateSource 에 법제처 재조회 인수를 준다. "
-        "문서번호를 아는 경우 검색 대신 항상 이 도구를 먼저 쓸 것."
-    ),
+    description="국세 문서·사건번호로 정확히 일치하는 원문과 정비 이력을 찾는다. 동번호는 context_query로 구분한다. similarDocuments는 별개 문서다.",
 )
 @_envelope_errors
 async def lookup_tax_document(
     document_number: Annotated[
-        str, Field(min_length=2, description="문서번호. 표기 편차 자동 정규화.")
+        str, Field(min_length=2, description="문서·사건번호")
     ],
     context_query: Annotated[
         str | None,
-        Field(description="중복 문서번호를 구분할 주제 키워드. 중복일 때만 사용."),
+        Field(description="동번호 구분용 주제어"),
     ] = None,
-    include_full_text: Annotated[bool, Field(description="본문 포함 여부")] = True,
+    include_full_text: Annotated[bool, Field(description="절 미분리 시 전문 포함")] = True,
     body_limit: Annotated[
-        int | None, Field(ge=500, le=200_000, description="본문 최대 글자수(기본 30000)")
+        int | None, Field(ge=500, le=200_000, description="절별 글자 한도")
     ] = None,
     detail: Annotated[
         Literal["full", "compact"],
-        Field(description="full(기본)=절 전체 | compact=요지·회신·결론만(사실관계·주장·이유 절 생략)"),
+        Field(description="compact는 요지·회신·결론"),
     ] = "full",
+    sections: _Sections = None,
 ) -> str:
     outcome = await lookup_by_document_number(
         document_number,
@@ -361,8 +363,8 @@ async def lookup_tax_document(
     )
     if outcome["found"]:
         document = await maintenance.attach(outcome["document"])
-        if detail == "compact":
-            document = _compact_document(document)
+        if detail == "compact" or sections:
+            document = _compact_document(document, sections)
         return _ok({**outcome, "document": document})
 
     if outcome.get("ambiguous"):
@@ -429,49 +431,39 @@ async def lookup_tax_document(
 
 @mcp.tool(
     name="search_tax_interpretations",
-    description=(
-        "국세청 세법해석례(예규: 사전답변·질의회신·과세기준자문·고시서면질의)를 검색한다. "
-        "type='curated_issue' 는 같은 해석례를 쟁점별로 다시 묶은 자주찾는 쟁점별 사례(13)다. "
-        "13은 일반 텍스트 query와 단일 세목만 지원하며 OR·제외어·정렬·법령/조문·날짜 필터는 지원하지 않는다. "
-        "type='maintenance' 는 세법해석정비 목록(삭제사례·유지사례·정비사유)을 검색한다 — "
-        "쟁점이나 문서번호로 '이 해석이 정비됐는지'를 찾을 때 쓴다. "
-        "결과는 요지까지만 담은 후보 목록이며 본문은 포함하지 않는다 — 필요한 문서만 "
-        "get_tax_document 로 상세 조회할 것. 공백 구분 낱말은 AND, match='any' 는 OR, "
-        "exclude 는 NOT. 정렬 기본값은 검색어가 있으면 적합도순, 없으면 생산일자 최신순이며 "
-        "적용된 정렬은 응답의 sort 에 적힌다. 항목의 registrationDate 는 생산일자(회신일)다. "
-        "정비 목록에 있는 항목에는 maintenanceStatus 가 붙는다(표시 없음 ≠ 유효). "
-        "문서번호를 알면 lookup_tax_document 를 쓸 것."
-    ),
+    description="국세 해석례 후보를 검색한다. 정비 삭제·유지 이력은 maintenance, 쟁점별 사례는 curated_issue로 별도 검색한다. 본문은 get_tax_document.",
 )
 @_envelope_errors
 async def search_tax_interpretations(
-    query: Annotated[str | None, Field(description="검색 키워드. 공백 구분은 AND.")] = None,
-    document_number: Annotated[str | None, Field(description="문서번호를 주면 exact lookup 수행.")] = None,
+    query: str | None = None,
+    document_number: Annotated[str | None, Field(description="정확 조회")] = None,
     type: Annotated[
         Literal["all", "advance", "written", "advisory", "notice_written", "curated_issue", "maintenance"],
-        Field(description="all(기본) | advance(사전답변) | written(질의회신) | advisory(과세기준자문) | notice_written(고시서면질의) | curated_issue(13 자주찾는 쟁점별 사례) | maintenance(세법해석정비 목록)"),
+        Field(description="advance 사전답변, written 질의회신, advisory 과세기준자문, notice_written 고시서면질의"),
     ] = "all",
-    tax_type: Annotated[str | list[str] | None, Field(description="세목. 이름·별칭·코드 허용.")] = None,
+    tax_type: Annotated[str | list[str] | None, Field(description="세목명·별칭·코드")] = None,
     law: Annotated[str | None, Field(description="관련 법령명")] = None,
     article: Annotated[str | None, Field(description="관련 조문(예: '제35조')")] = None,
-    match: Annotated[Literal["all", "any"], Field(description="all=AND(기본), any=OR")] = "all",
-    exclude: Annotated[list[str] | None, Field(description="제외할 낱말(NOT)")] = None,
-    date_from: Annotated[str | None, Field(description="기간 시작 (YYYY-MM-DD). 기준은 date_basis.")] = None,
-    date_to: Annotated[str | None, Field(description="기간 종료 (YYYY-MM-DD). 기준은 date_basis.")] = None,
+    match: Annotated[Literal["all", "any"], Field(description="all=AND, any=OR")] = "all",
+    exclude: Annotated[list[str] | None, Field(description="제외어")] = None,
+    date_from: Annotated[str | None, Field(description="시작 YYYY-MM-DD")] = None,
+    date_to: Annotated[str | None, Field(description="종료 YYYY-MM-DD")] = None,
     date_basis: Annotated[
         Literal["production", "posted"],
-        Field(description="기간 기준. production(기본)=생산일자(회신일) | posted=등록일자(시스템 수록일)"),
+        Field(description="production 생산일, posted 수록일"),
     ] = "production",
     sort: Annotated[
         Literal["latest", "oldest", "relevance", "recently_posted"] | None,
-        Field(description="relevance=적합도 | latest/oldest=생산일자 | recently_posted=최근 수록순. 생략하면 검색어가 있을 때 relevance, 없을 때 latest."),
+        Field(description="latest/oldest 생산일순, recently_posted 수록일순. 검색어 있으면 기본 적합도순"),
     ] = None,
-    page: Annotated[int, Field(ge=1, description="페이지 번호(1부터)")] = 1,
-    limit: Annotated[int, Field(ge=1, le=100, description="페이지 크기. 명시 요청 없이는 늘리지 말 것.")] = DEFAULT_SEARCH_LIMIT,
+    page: Annotated[int, Field(ge=1)] = 1,
+    limit: Annotated[int, Field(ge=1, le=100)] = DEFAULT_SEARCH_LIMIT,
+    brief: _Brief = False,
 ) -> str:
     # 문서번호가 주어지면 키워드 검색이 아니라 exact lookup 이 먼저다.
     if document_number and document_number.strip():
-        return await lookup_tax_document(document_number=document_number, context_query=query)
+        return await lookup_tax_document(document_number=document_number, context_query=query,
+                                         detail="compact" if brief else "full")
 
     # 세법해석정비 목록 — 받아 둔 목록 위에서 찾는다(domains/maintenance.py).
     if type == "maintenance":
@@ -505,7 +497,7 @@ async def search_tax_interpretations(
         payload = {"domain": "interpretation", **found}
         if unresolved:
             payload["unresolvedTaxTypes"] = unresolved
-        return _ok(payload)
+        return _ok(_list_view(payload, brief))
 
     # 13(자주찾는 쟁점별 사례)은 공용 검색 액션을 쓰지 않는다 — domains/special.py 담당.
     if type == "curated_issue":
@@ -527,7 +519,7 @@ async def search_tax_interpretations(
         return await _run_special_search(
             doc_class=CURATED_ISSUE, domain="interpretation", query=query,
             tax_type_codes=codes, date_from=None, date_to=None,
-            page=page, limit=limit, unresolved=unresolved,
+            page=page, limit=limit, unresolved=unresolved, brief=brief,
         )
 
     codes, unresolved = _resolve_tax_types(tax_type)
@@ -560,7 +552,7 @@ async def search_tax_interpretations(
     payload: dict[str, Any] = {"domain": "interpretation", **result}
     if unresolved:
         payload["unresolvedTaxTypes"] = unresolved
-    return _ok(payload)
+    return _ok(_list_view(payload, brief))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -570,55 +562,45 @@ async def search_tax_interpretations(
 @mcp.tool(
     name="search_tax_decisions",
     description=(
-        "국세청·조세심판원·법원의 판례·결정례(과세적부·이의신청·심사청구·심판청구·판례·헌재)를 "
-        "검색한다. type='audit_appeal'(11 감사원 심사청구)·'taxpayer_protection'(14 납세자보호위원회 "
-        "심의사례)은 원본이 별도 모듈로 제공하는 문서구분이다 — 감사원 심사청구는 본문이 없고 "
-        "첨부 PDF/HWP 로만 존재한다(attachment_status=true 로 파일 서명 앞부분 확인, 전체 파일 검증 아님). "
-        "11·14는 일반 텍스트 query·날짜만 지원하며 OR·제외어·정렬·세목 필터는 지원하지 않는다. "
-        "11의 결정번호는 query에 넣는다. 11·14에서는 case_number exact lookup을 지원하지 않는다. "
-        "결과는 본문 없는 후보 목록 — 필요한 문서만 get_tax_document 로 조회할 것. "
-        "결정결과(인용·기각·국승·국패 등)와 귀속연도 필터는 05~10 에만 적용된다. "
-        "정렬 기본값은 검색어가 있으면 적합도순, 없으면 생산일자(결정·선고일) 최신순이며 응답의 "
-        "sort 에 적힌다. 항목의 registrationDate 는 결정·선고일이다. 수록은 결정일보다 1~3개월 "
-        "늦으므로 '최근 올라온 결정'은 sort='recently_posted' 로 본다. 국세청에 아직 없는 "
-        "조세심판원 결정은 korean-law-mcp(search_decisions domain='tax_tribunal')에서 찾을 것. "
-        "사건번호를 알면 case_number 로 exact lookup 이 수행된다."
+        "국세 불복·판례 후보를 검색한다. 감사원·납세자보호위는 별도 type으로 query와 날짜만 지원한다. "
+        "감사원은 결정번호도 query로 검색하며 본문은 첨부로만 제공한다."
     ),
 )
 @_envelope_errors
 async def search_tax_decisions(
-    query: Annotated[str | None, Field(description="검색 키워드")] = None,
-    case_number: Annotated[str | None, Field(description="사건번호/문서번호. exact lookup 수행.")] = None,
+    query: str | None = None,
+    case_number: Annotated[str | None, Field(description="정확 조회")] = None,
     type: Annotated[
         Literal[
             "all", "pre_assessment", "objection", "review", "tribunal", "court", "constitutional",
             "audit_appeal", "taxpayer_protection",
         ],
-        Field(description="all(기본, 05~10) | pre_assessment(과세적부) | objection(이의신청) | review(심사청구) | tribunal(심판청구) | court(판례) | constitutional(헌재) | audit_appeal(11 감사원 심사청구) | taxpayer_protection(14 납세자보호위원회 심의사례)"),
+        Field(description="pre_assessment 적부, objection 이의, review 심사, tribunal 심판, court 판례, constitutional 헌재, audit_appeal 감사원, taxpayer_protection 납세자보호위"),
     ] = "all",
     tax_type: Annotated[str | list[str] | None, Field(description="세목")] = None,
-    result: Annotated[list[str] | None, Field(description="결정 결과 필터(인용/기각/각하/경정/국승/국패 등)")] = None,
+    result: Annotated[list[str] | None, Field(description="인용·기각·국승 등")] = None,
     attribution_year: Annotated[str | None, Field(pattern=r"^\d{4}$", description="귀속연도(4자리)")] = None,
     law: Annotated[str | None, Field(description="관련 법령명")] = None,
     article: Annotated[str | None, Field(description="관련 조문")] = None,
-    match: Annotated[Literal["all", "any"], Field(description="all=AND(기본), any=OR")] = "all",
-    exclude: Annotated[list[str] | None, Field(description="제외할 낱말(NOT)")] = None,
-    date_from: Annotated[str | None, Field(description="기간 시작 (YYYY-MM-DD). 기준은 date_basis.")] = None,
-    date_to: Annotated[str | None, Field(description="기간 종료 (YYYY-MM-DD). 기준은 date_basis.")] = None,
+    match: Annotated[Literal["all", "any"], Field(description="all=AND, any=OR")] = "all",
+    exclude: Annotated[list[str] | None, Field(description="제외어")] = None,
+    date_from: Annotated[str | None, Field(description="시작 YYYY-MM-DD")] = None,
+    date_to: Annotated[str | None, Field(description="종료 YYYY-MM-DD")] = None,
     date_basis: Annotated[
         Literal["production", "posted"],
-        Field(description="기간 기준. production(기본)=생산일자(결정·선고일) | posted=등록일자(시스템 수록일)"),
+        Field(description="production 생산일, posted 수록일"),
     ] = "production",
     sort: Annotated[
         Literal["latest", "oldest", "relevance", "recently_posted"] | None,
-        Field(description="relevance=적합도 | latest/oldest=생산일자 | recently_posted=최근 수록순. 생략하면 검색어가 있을 때 relevance, 없을 때 latest."),
+        Field(description="latest/oldest 생산일순, recently_posted 수록일순. 검색어 있으면 기본 적합도순"),
     ] = None,
     page: Annotated[int, Field(ge=1)] = 1,
-    limit: Annotated[int, Field(ge=1, le=100, description="페이지 크기. 명시 요청 없이는 늘리지 말 것.")] = DEFAULT_SEARCH_LIMIT,
+    limit: Annotated[int, Field(ge=1, le=100)] = DEFAULT_SEARCH_LIMIT,
     attachment_status: Annotated[
         bool,
-        Field(description="audit_appeal(11) 전용. 행당 메타데이터 및 최대 4 KiB 파일 서명 요청으로 확인한다. 전체 파일 무결성은 검증하지 않는다."),
+        Field(description="감사원 첨부 앞부분만 확인. 행별 추가 요청"),
     ] = False,
+    brief: _Brief = False,
 ) -> str:
     if attachment_status and type != "audit_appeal":
         raise NtsError(ErrorCode.INVALID_INPUT, "attachment_status는 audit_appeal 전용입니다.")
@@ -631,7 +613,8 @@ async def search_tax_decisions(
                            "11·14는 tax_type 및 case_number를 지원하지 않습니다.",
                            hints=["감사원 결정번호는 type='audit_appeal'과 query로 검색하세요."])
     if case_number and case_number.strip():
-        return await lookup_tax_document(document_number=case_number, context_query=query)
+        return await lookup_tax_document(document_number=case_number, context_query=query,
+                                         detail="compact" if brief else "full")
 
     codes, unresolved = _resolve_tax_types(tax_type)
     result_codes, unresolved_results = _resolve_decision_results(result)
@@ -668,7 +651,7 @@ async def search_tax_decisions(
         return await _run_special_search(
             doc_class=_SPECIAL_DECISION_TYPE_CODE[type], domain="decision", query=merged,
             tax_type_codes=codes, date_from=date_from, date_to=date_to,
-            page=page, limit=limit, unresolved=unresolved,
+            page=page, limit=limit, unresolved=unresolved, brief=brief,
             attachment_status_on=attachment_status,
         )
 
@@ -691,7 +674,7 @@ async def search_tax_decisions(
     payload: dict[str, Any] = {"domain": "decision", **found}
     if unresolved:
         payload["unresolvedTaxTypes"] = unresolved
-    return _ok(payload)
+    return _ok(_list_view(payload, brief))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -700,27 +683,19 @@ async def search_tax_decisions(
 
 @mcp.tool(
     name="get_tax_document",
-    description=(
-        "국세청 문서 1건의 본문을 가져온다. ntst_dcm_id(검색 결과의 ID) 또는 document_number 로 "
-        "지정한다. 본문은 절(사실관계·질의·회신·주장·판단·결론 등)로 분해되며, 절 분해가 "
-        "본문을 다 담지 못할 때만 fullText 가 추가된다. 없는 절은 생략된다. "
-        "날짜: productionDate=생산일자(회신·결정·선고일), postedDate=시스템 수록일"
-        "(registrationDate 는 생산일자와 같은 값의 이전 이름). "
-        "해석례에는 maintenance(세법해석정비 상태)가 붙는다 — deleted 면 삭제된 해석이므로 "
-        "현행 근거로 인용하지 말 것, not_listed 는 유효성 보증이 아니다. "
-        "본문을 원본이 주지 않으면 DETAIL_NOT_AVAILABLE 로 알리고 본문을 생성하지 않는다."
-    ),
+    description="국세 검색 결과의 ntstDcmId로 원문과 정비 상태를 조회한다. 요지·회신·결론만 필요하면 compact, 번호만 알면 lookup_tax_document.",
 )
 @_envelope_errors
 async def get_tax_document(
-    ntst_dcm_id: Annotated[str | None, Field(description="국세법령정보시스템 문서 ID(숫자 18자리)")] = None,
-    document_number: Annotated[str | None, Field(description="문서번호. ID 를 모를 때 사용.")] = None,
-    include_full_text: Annotated[bool, Field(description="본문 포함 여부")] = True,
+    ntst_dcm_id: Annotated[str | None, Field(description="검색 결과 ntstDcmId")] = None,
+    document_number: Annotated[str | None, Field(description="ID 대신 문서번호")] = None,
+    include_full_text: Annotated[bool, Field(description="절 미분리 시 전문 포함")] = True,
     body_limit: Annotated[int | None, Field(ge=500, le=200_000)] = None,
     detail: Annotated[
         Literal["full", "compact"],
-        Field(description="full(기본)=절 전체 | compact=요지·회신·결론만(사실관계·주장·이유 절 생략)"),
+        Field(description="compact는 요지·회신·결론"),
     ] = "full",
+    sections: _Sections = None,
 ) -> str:
     if not (ntst_dcm_id or document_number):
         raise NtsError(
@@ -737,14 +712,14 @@ async def get_tax_document(
                 "본문을 제공받지 못했습니다.",
                 detail={"document": document},
             )
-        if detail == "compact":
-            document = _compact_document(document)
+        if detail == "compact" or sections:
+            document = _compact_document(document, sections)
         return _ok({"document": document})
     return await lookup_tax_document(
         document_number=document_number or "",
         include_full_text=include_full_text,
         body_limit=body_limit,
-        detail=detail,
+        detail=detail, sections=sections,
     )
 
 
@@ -753,35 +728,24 @@ async def get_tax_document(
 # ─────────────────────────────────────────────────────────────────────────────
 
 _AUTHORITY_WARNING = (
-    "기본통칙·집행기준·고시·훈령은 법규가 아닌 국세청 내부 집행기준입니다. "
-    "인용 시 근거 법조문을 함께 확인하세요."
+    "법규가 아닌 집행기준입니다. 근거 조문을 확인하세요."
 )
 
 
 @mcp.tool(
     name="search_tax_guidance",
-    description=(
-        "국세청 행정 해석기준을 검색한다. kind: basic_ruling(기본통칙, 조항 본문 포함) | "
-        "execution_standard(집행기준, 조항번호·조항명·PDF 쪽 목차 — 조항 본문은 "
-        "get_tax_guidance 로 1건씩) | notice(고시) | directive(훈령). "
-        "기본통칙·집행기준은 law_name 필수(예: '상속세 및 증여세법'). "
-        "article 에 법 조문('제94조')을 주면 그 조문에 딸린 조항만, query 에 조항번호('94-0-2')를 "
-        "주면 그 조항을 찾는다. total 이 전체 건수이고 hasMore 가 true 면 page 를 올려 이어 받는다"
-        "(법인세법 기본통칙은 551건). 법규가 아닌 내부 집행기준이다."
-    ),
+    description="국세청 기본통칙·집행기준은 law_name 필수. 조문·키워드로 찾는다. 집행기준은 목차만 제공한다. 고시·훈령은 query로 검색한다. 법규가 아니다.",
 )
 @_envelope_errors
 async def search_tax_guidance(
-    kind: Annotated[
-        Literal["basic_ruling", "execution_standard", "notice", "directive"],
-        Field(description="조회할 기준 종류"),
-    ],
+    kind: Literal["basic_ruling", "execution_standard", "notice", "directive"],
     law_name: Annotated[str | None, Field(description="기본통칙·집행기준에는 필수")] = None,
     revision_year: Annotated[str | None, Field(pattern=r"^\d{4}$", description="개정연도. 생략하면 최신본")] = None,
-    query: Annotated[str | None, Field(description="조항명·본문 키워드(공백 구분은 AND) 또는 조항번호('94-0-2')")] = None,
-    article: Annotated[str | None, Field(description="법 조문으로 한정(예: '제94조', '59의2'). 기본통칙·집행기준 전용.")] = None,
-    page: Annotated[int, Field(ge=1, description="페이지 번호(1부터)")] = 1,
+    query: Annotated[str | None, Field(description="키워드 AND 또는 번호(94-0-2)")] = None,
+    article: Annotated[str | None, Field(description="통칙·집행기준의 법조문(제94조)")] = None,
+    page: Annotated[int, Field(ge=1)] = 1,
     limit: Annotated[int, Field(ge=1, le=300, description="페이지당 조항 수")] = DEFAULT_GUIDANCE_LIMIT,
+    brief: _Brief = False,
 ) -> str:
     if article and kind in ("notice", "directive"):
         raise NtsError(ErrorCode.INVALID_INPUT, "article 은 기본통칙·집행기준에만 쓸 수 있습니다.")
@@ -800,7 +764,7 @@ async def search_tax_guidance(
                 *(["revision_year 를 생략하면 최신본을 조회합니다."] if revision_year else []),
             ],
         )
-    return _ok({"domain": "guidance", "authorityWarning": _AUTHORITY_WARNING, **result})
+    return _ok({"domain": "guidance", "authorityWarning": _AUTHORITY_WARNING, **_list_view(result, brief)})
 
 
 def _public_pdf(pdf: dict[str, Any]) -> dict[str, Any]:
@@ -810,13 +774,7 @@ def _public_pdf(pdf: dict[str, Any]) -> dict[str, Any]:
 
 @mcp.tool(
     name="get_tax_guidance",
-    description=(
-        "기본통칙 또는 세법집행기준의 특정 조항 1건을 **본문까지** 가져온다. "
-        "조항번호(number, 예: 기본통칙 '94-0-2'·집행기준 '21-0-2'), search_tax_guidance 로 찾은 "
-        "item_id, 또는 조항명 일부(title)로 지정한다. 집행기준 본문은 국세청이 배포한 연도별 "
-        "PDF 의 해당 쪽에서 발췌하며 textSource 에 PDF 주소·쪽 번호·발행일을 싣는다 — 발췌하지 "
-        "못하면 textUnavailableReason 으로 사유를 밝히고 본문을 만들지 않는다."
-    ),
+    description="기본통칙·집행기준 한 조항을 번호, item_id 또는 제목으로 조회한다. 집행기준은 PDF 발췌이며 표·산식은 원문 쪽을 확인한다.",
 )
 @_envelope_errors
 async def get_tax_guidance(
@@ -826,7 +784,7 @@ async def get_tax_guidance(
     item_id: Annotated[str | None, Field(description="조항 식별자(search 결과의 itemId)")] = None,
     title: Annotated[str | None, Field(description="조항명 일부. item_id·number 를 모를 때 사용")] = None,
     number: Annotated[str | None, Field(description="조항번호(예: '94-0-2', '94-0…2', '21-0-2')")] = None,
-    body_limit: Annotated[int | None, Field(ge=500, le=200_000, description="본문 최대 글자수(기본 30000)")] = None,
+    body_limit: Annotated[int | None, Field(ge=500, le=200_000, description="절별 글자 한도")] = None,
 ) -> str:
     if not (item_id or title or number):
         raise NtsError(ErrorCode.INVALID_INPUT, "item_id, number, title 중 하나는 필요합니다.")
@@ -949,10 +907,7 @@ async def _execution_standard_text(
 
 @mcp.tool(
     name="search_tax_forms",
-    description=(
-        "국세 법령서식·별표를 검색한다. 서식명·관련법령·개정일을 반환한다. "
-        "파일 실물은 제공하지 않고 조회 화면 URL 을 준다."
-    ),
+    description="국세 법령서식·별표의 이름, 관련 법령, 개정일과 원문 화면 주소를 검색한다. 서식 파일 자체는 제공하지 않는다.",
 )
 @_envelope_errors
 async def search_tax_forms(
@@ -974,27 +929,20 @@ async def search_tax_forms(
 
 @mcp.tool(
     name="search_taxlaw",
-    description=(
-        "국세청 자료 전 영역을 한 번에 검색한다(해석례·결정례·고시훈령·서식). "
-        "질의에 문서번호가 섞여 있으면 exact lookup 을 최우선으로 시도한다. "
-        "domains 를 생략하면 질의 표현('예규', '심판', '통칙', '적부' 등)을 보고 조회 영역을 "
-        "자동 결정한다. 감사원 심사청구·납세자보호위원회·쟁점별 사례를 명시하면 전용 검색을 쓴다. "
-        "중복 문서번호는 AMBIGUOUS_DOCUMENT_NUMBER를 반환한다. "
-        "어느 영역을 봐야 할지 모를 때의 진입점으로 쓸 것."
-    ),
+    description="국세 자료 종류가 불분명할 때 통합검색한다. 번호는 정확 일치 요약을 우선한다. 기본통칙·집행기준은 search_tax_guidance, 원문은 ID로 조회한다.",
 )
 @_envelope_errors
 async def search_taxlaw(
-    query: Annotated[str, Field(min_length=1, description="자연어 또는 키워드")],
+    query: Annotated[str, Field(min_length=1, description="자연어·키워드")],
     domains: Annotated[
         list[Literal["interpretation", "decision", "guidance", "form"]] | None,
-        Field(description="조회할 영역. 생략하면 자동 결정."),
+        Field(description="생략 시 자동 선택"),
     ] = None,
     tax_type: Annotated[str | list[str] | None, Field(description="세목(명시하면 필터로 적용)")] = None,
     limit_per_domain: Annotated[int, Field(ge=1, le=50, description="영역 내 자료유형별 결과 수")] = 5,
 ) -> str:
     hint = route_query(query)
-    targets = list(domains) if domains else (hint.domains or ["interpretation", "decision"])
+    targets = list(dict.fromkeys(domains or hint.domains or ["interpretation", "decision"]))
     codes, _unresolved = _resolve_tax_types(tax_type)
     # 세목은 사용자가 명시했을 때만 필터로 쓴다. 추정 세목을 강제하면 거짓 부정이
     # 난다 — '상속 공동상속주택' 은 308 로 추정되지만 정작 맞는 예규는 307 로 분류돼 있다.
@@ -1150,35 +1098,29 @@ async def search_taxlaw(
 
 @mcp.tool(
     name="tax_research",
-    description=(
-        "세무 쟁점 하나의 근거를 층별로 모은다: 기본통칙→집행기준→해석례→불복 결정례→판례·헌재. "
-        "각 층에 authorityLevel 을 붙인다. 법률적 판단은 하지 않으며 근거 수집만 한다. "
-        "**keywords 에 쟁점을 법률용어로 옮긴 검색어 2~5개를 중요한 순서로 줄 것** — 주지 않으면 "
-        "질문에서 낱말을 기계적으로 잘라 쓴다. 검색어 전체를 AND 로 찾고, 결과가 모자라면 "
-        "기본적으로 조건을 완화한다(relax=false로 해제). 그 내역을 층의 searches 에 남긴다(조건을 푼 뒤 들어온 항목은 "
-        "matchedBy 로 표시). 층마다 원본 적합도 상위 결과 안에서 검색어가 제목·요지에 그대로 든 "
-        "문서를 앞에 둔다. article 을 주면 그 조문에 딸린 통칙·집행기준을 먼저 고르고, 법령 층의 "
-        "followUp 에 부칙(적용례·과세기간별 특례) 확인 호출을 싣는다. "
-        "법령 본문은 korean-law-mcp 를 쓸 것."
-    ),
+    description="국세 쟁점별 해석례·결정례·판례와 관련 통칙을 모은다. 단일 자료는 전용 검색이 효율적이다. 완화한 결과는 matchedBy로 구분한다. 법령은 별도 확인한다.",
 )
 @_envelope_errors
 async def tax_research(
-    question: Annotated[str, Field(min_length=2, description="세무 쟁점 질문(자연어)")],
-    tax_type: Annotated[str | None, Field(description="세목을 알면 지정(정확도 향상)")] = None,
-    law: Annotated[str | None, Field(description="관련 법령명을 알면 지정")] = None,
+    question: Annotated[str, Field(min_length=2, description="세무 쟁점")],
+    tax_type: Annotated[str | None, Field(description="명시한 세목만 필터 적용")] = None,
+    law: Annotated[str | None, Field(description="관련 법령명")] = None,
     article: Annotated[str | None, Field(description="관련 조문을 알면 지정(예: '제59조의2')")] = None,
     keywords: Annotated[
         list[str] | None,
-        Field(max_length=8, description="검색어(법률용어) 목록. 중요한 순서로 2~5개 권장. 주면 질문의 자동 추출을 대신한다."),
+        Field(max_length=8, description="우선순위별 법률용어. 자동 추출 대체"),
     ] = None,
     limit_per_layer: Annotated[int, Field(ge=1, le=20, description="층별 결과 수")] = 5,
     include_guidance: Annotated[bool, Field(description="기본통칙·집행기준 포함 여부")] = True,
-    relax: Annotated[bool, Field(description="국세 해석례·결정례·판례 검색의 조건 완화 허용. false는 전체 키워드 AND만 사용")] = True,
+    relax: Annotated[bool, Field(description="false면 전체 키워드 AND만 사용")] = True,
+    sources: Annotated[
+        list[Literal["interpretation", "decision", "court"]] | None,
+        Field(min_length=1, description="국세만 선택. decision 불복, court 판례·헌재. 통칙은 include_guidance"),
+    ] = None,
 ) -> str:
     outcome = await run_tax_research(
         question=question, tax_type=tax_type, law=law, article=article, keywords=keywords,
-        limit_per_layer=limit_per_layer, include_guidance=include_guidance, relax=relax,
+        limit_per_layer=limit_per_layer, include_guidance=include_guidance, relax=relax, sources=sources,
     )
     return _ok(outcome)
 
@@ -1189,31 +1131,23 @@ async def tax_research(
 
 @mcp.tool(
     name="verify_tax_citations",
-    description=(
-        "검토서·답변에 인용한 예규·심판례·판례 번호 여러 건을 원천과 한 번에 대조한다"
-        f"(국세+지방세, 호출당 {MAX_CITATIONS}건). citations 에 번호 목록을, 또는 text 에 인용이 "
-        "적힌 문장을 넣는다(번호를 찾아낸다). 항목마다 따로 알려 준다: existence(실재: confirmed | "
-        "not_found | ambiguous | unverified=형식 오류 또는 조회 실패) · dateCheck(인용 일자와 생산일자 일치) · "
-        "maintenance(세법해석정비: deleted 면 삭제된 해석) · contentCheck(항상 not_checked). "
-        "**번호가 실재한다는 것은 인용 내용이 맞다는 뜻이 아니다** — summary·원문과 인용 문장을 "
-        "직접 대조할 것. 법령 조문 인용은 확인하지 않고 lawCitations 로 넘긴다"
-        "(korean-law-mcp legal_analysis)."
-    ),
+    description="국세·지방세 인용 최대 10건의 번호·일자·정비 상태를 대조한다. 목록이나 문단을 넣는다. 실재 확인은 인용 취지 검증이 아니다. unverified는 확인 실패다.",
 )
 @_envelope_errors
 async def verify_tax_citations(
     citations: Annotated[
         list[str] | None,
-        Field(description="문서번호·사건번호 목록. 일자를 붙여도 된다(예: '서면-2021-법령해석법인-1922, 2021.06.16.')."),
+        Field(description="번호 목록. 예: 서면-2021-법령해석법인-1922(2021.6.16.)"),
     ] = None,
     text: Annotated[
         str | None,
-        Field(max_length=20_000, description="인용이 들어 있는 문장·문단. 번호를 추출해 대조한다."),
+        Field(max_length=20_000, description="인용 문단"),
     ] = None,
+    brief: Annotated[bool, Field(description="번호·일자 대조용. 요지 생략, 지방세 목록 우선")] = False,
 ) -> str:
     if not citations and not (text and text.strip()):
         raise NtsError(ErrorCode.INVALID_INPUT, "citations 또는 text 중 하나는 필요합니다.")
-    return _ok(await verify_citations(citations=citations, text=text))
+    return _ok(await verify_citations(citations=citations, text=text, brief=brief))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1222,30 +1156,22 @@ async def verify_tax_citations(
 
 @mcp.tool(
     name="search_local_tax_interpretations",
-    description=(
-        "지방세(취득세·재산세·자동차세·주민세·지방소득세·등록면허세 등) 유권해석을 검색한다 — "
-        "행정안전부·법제처 해석. 결과는 본문 없는 후보 목록이며, 본문은 "
-        "lookup_local_tax_document 로 조회할 것. 문서번호를 알면 document_number 로 exact lookup. "
-        "국세는 search_tax_interpretations 를 쓸 것."
-    ),
+    description="지방세 행정안전부·법제처 유권해석 후보를 검색한다. 원문은 kind와 documentId로 lookup_local_tax_document에서 조회한다.",
 )
 @_envelope_errors
 async def search_local_tax_interpretations(
-    query: Annotated[str | None, Field(description="검색 키워드. 연산자 지원: '&'(AND) '|'(OR) '!'(NOT) '[구문]'")] = None,
-    document_number: Annotated[str | None, Field(description="문서번호. 주면 exact lookup 을 수행한다.")] = None,
+    query: Annotated[str | None, Field(description="& AND, | OR, ! 제외, [구문]")] = None,
+    document_number: Annotated[str | None, Field(description="정확 조회")] = None,
     type: Annotated[
         Literal["all", "mois", "moleg"],
-        Field(description="all(기본) | mois(행정안전부 유권해석) | moleg(법제처 유권해석)"),
+        Field(description="mois 행안부, moleg 법제처"),
     ] = "all",
-    tax_type: Annotated[str | list[str] | None, Field(description="지방세 세목. 이름·별칭·코드 허용(취득세, 재산세, 11100 …)")] = None,
+    tax_type: Annotated[str | list[str] | None, Field(description="지방세 세목명·코드")] = None,
     date_from: Annotated[str | None, Field(description="등록일 시작 (YYYY-MM-DD)")] = None,
     date_to: Annotated[str | None, Field(description="등록일 종료 (YYYY-MM-DD)")] = None,
-    sort: Annotated[
-        Literal["relevance", "latest"],
-        Field(description="relevance(기본, 정확도순) | latest(최신순)"),
-    ] = "relevance",
-    page: Annotated[int, Field(ge=1, description="페이지 번호(1부터). 페이지당 limit건.")] = 1,
-    limit: Annotated[int, Field(ge=1, le=50, description="반환 개수")] = DEFAULT_SEARCH_LIMIT,
+    sort: Literal["relevance", "latest"] = "relevance",
+    page: Annotated[int, Field(ge=1)] = 1,
+    limit: Annotated[int, Field(ge=1, le=50)] = DEFAULT_SEARCH_LIMIT,
 ) -> str:
     if document_number and document_number.strip():
         return await lookup_local_tax_document(document_number=document_number)
@@ -1285,27 +1211,20 @@ async def search_local_tax_interpretations(
 
 @mcp.tool(
     name="search_local_tax_decisions",
-    description=(
-        "지방세 사안의 불복 결정례·판례(조세심판원·감사원·법원·헌재)를 검색한다. "
-        "결과는 본문 없는 후보 목록 — 본문은 lookup_local_tax_document 로 조회할 것. "
-        "국세 사안은 search_tax_decisions 를 쓸 것."
-    ),
+    description="지방세 심판·감사원·법원·헌재 결정 후보를 검색한다. 상세 조회에는 kind와 documentId, 법원은 relationshipNum도 필요하다.",
 )
 @_envelope_errors
 async def search_local_tax_decisions(
-    query: Annotated[str | None, Field(description="검색 키워드. 연산자 지원: '&' '|' '!' '[구문]'")] = None,
-    case_number: Annotated[str | None, Field(description="사건번호/문서번호. 주면 exact lookup 을 수행한다.")] = None,
+    query: Annotated[str | None, Field(description="& AND, | OR, ! 제외, [구문]")] = None,
+    case_number: Annotated[str | None, Field(description="정확 조회")] = None,
     type: Annotated[
         Literal["all", "tribunal", "audit", "court", "constitutional"],
-        Field(description="all(기본) | tribunal(조세심판원) | audit(감사원) | court(법원 판례) | constitutional(헌재)"),
+        Field(description="tribunal 심판, audit 감사원, court 법원, constitutional 헌재"),
     ] = "all",
     tax_type: Annotated[str | list[str] | None, Field(description="지방세 세목")] = None,
     date_from: Annotated[str | None, Field(description="등록일 시작")] = None,
     date_to: Annotated[str | None, Field(description="등록일 종료")] = None,
-    sort: Annotated[
-        Literal["relevance", "latest"],
-        Field(description="relevance(기본, 정확도순) | latest(최신순)"),
-    ] = "relevance",
+    sort: Literal["relevance", "latest"] = "relevance",
     page: Annotated[int, Field(ge=1)] = 1,
     limit: Annotated[int, Field(ge=1, le=50)] = DEFAULT_SEARCH_LIMIT,
 ) -> str:
@@ -1340,27 +1259,22 @@ async def search_local_tax_decisions(
 
 @mcp.tool(
     name="lookup_local_tax_document",
-    description=(
-        "지방세 문서를 문서번호 또는 문서 ID(+kind)로 조회해 본문까지 반환한다. "
-        "문서번호 표기 편차('부동산세제과-1794(2026.6.9.)호' 등)는 자동 정규화하며, "
-        "**정확히 일치할 때만** 반환한다(부서명+일련번호 모두 일치). "
-        "없으면 NOT_FOUND — similarDocuments 는 일련번호가 겹치는 별개 문서이며 정답이 아니다."
-    ),
+    description="지방세 문서·사건번호를 정확 대조하거나 kind와 document_id로 원문을 조회한다. 법원 판례는 relationship_num도 전달한다.",
 )
 @_envelope_errors
 async def lookup_local_tax_document(
     document_number: Annotated[str | None, Field(description="지방세 문서번호(예: 부동산세제과-1794)")] = None,
     document_id: Annotated[str | None, Field(description="검색 결과의 documentId")] = None,
-    relationship_num: Annotated[str | None, Field(description="법원 판례 전용 보조 ID(검색 결과의 relationshipNum)")] = None,
+    relationship_num: Annotated[str | None, Field(description="법원 판례의 relationshipNum")] = None,
     kind: Annotated[
         Literal["interpretation", "moleg", "tribunal", "audit", "court", "constitutional"] | None,
-        Field(description="자료 종류. document_id 를 줄 때는 필수."),
+        Field(description="ID 조회 시 필수"),
     ] = None,
-    include_full_text: Annotated[bool, Field(description="본문 포함 여부")] = True,
+    include_full_text: Annotated[bool, Field(description="절 미분리 시 전문 포함")] = True,
     body_limit: Annotated[int | None, Field(ge=500, le=200_000)] = None,
     detail: Annotated[
         Literal["full", "compact"],
-        Field(description="full(기본)=절 전체 | compact=요지·회신만(질의·이유·본문 절 생략)"),
+        Field(description="compact는 요지·회신"),
     ] = "full",
 ) -> str:
     if document_id and document_id.strip():
