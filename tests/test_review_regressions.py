@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
-from korean_taxlaw_mcp import action_client, olta_client
+from korean_taxlaw_mcp import action_client, citations, olta_client
 from korean_taxlaw_mcp.domains import documents, execution_text, guidance, local_tax, lookup, maintenance
 from korean_taxlaw_mcp.errors import ErrorCode, NtsError
 
@@ -33,6 +33,49 @@ async def test_explicit_wrong_agency_is_only_a_suggestion(index, monkeypatch):
     outcome = await lookup.lookup_by_document_number("국세청 조세정책과-1837")
     assert not outcome["found"] and outcome["agencyMismatch"]
     assert outcome["similarDocuments"][0]["documentNumber"] == KEPT
+
+
+async def test_overlong_serial_is_kept_without_looking_up_its_prefix(monkeypatch):
+    search = AsyncMock()
+    monkeypatch.setattr(citations, "lookup_by_document_number", search)
+    a, b = "조심-2025-서-021559", "서면-2021-법령해석법인-019229"
+    out = await citations.verify_citations(citations=[a], text=f"참조 {b}")
+    assert [(i["cited"], i["existence"]) for i in out["items"]] == [(a, "unverified"), (b, "unverified")]
+    assert out["items"][0]["inputIndex"] == 0 and out["items"][1]["offset"] == 3
+    search.assert_not_awaited()
+
+
+async def test_lookup_joins_deleted_case_before_selecting_by_date(index, monkeypatch):
+    items = [{"documentNumber": NUMBER, "ntstDcmId": str(year), "registrationDate": f"{year}-04-05"}
+             for year in (2010, 2011)]
+    monkeypatch.setattr(lookup, "search_documents", AsyncMock(return_value={"total": 2, "items": items}))
+    out = await citations.verify_citations(text=f"{NUMBER}(2012.4.5.) 및 {NUMBER}(2011.4.5.)")
+    deleted, other = out["items"]
+    assert deleted["maintenance"]["status"] == "deleted"
+    assert deleted["document"]["ntstDcmId"] == ROW["dltCaseDcmId"]
+    assert other["document"]["ntstDcmId"] == "2011"
+    assert other["maintenance"]["status"] == "not_listed"
+    assert deleted["offset"] == 0 < other["offset"]
+
+
+async def test_repeated_number_independent_dates(index, monkeypatch):
+    doc = {"documentNumber": KEPT, "ntstDcmId": ROW["mntnCaseDcmId"], "registrationDate": "2023-09-05"}
+    monkeypatch.setattr(lookup, "search_documents", AsyncMock(return_value={"total": 1, "items": [doc]}))
+    out = await citations.verify_citations(citations=[KEPT + "(2023.9.5.)", KEPT + "(2022.9.5.)"])
+    assert [i["dateCheck"] for i in out["items"]] == ["match", "mismatch"]
+
+
+@pytest.mark.parametrize("rows", [[], [ROW, ROW], [dict(ROW, dltCase="")]])
+async def test_partial_refresh_keeps_last_good_index_and_warns(index, monkeypatch, rows):
+    index.loaded_at = 1
+    fetch = AsyncMock(return_value={"recordCount": 2, "itlMntcDVOList": rows})
+    monkeypatch.setattr(maintenance, "call_action", fetch)
+    info = await citations._maintenance({"documentNumber": NUMBER})
+    assert info["status"] == "deleted" and info["listStale"] and info["refreshError"]
+    assert info["lastSuccessfulFetch"] == 1
+    assert maintenance.describe(index, number="다른과-1")["status"] == "unknown"
+    assert await maintenance.get_index() is index
+    fetch.assert_awaited_once()
 
 
 async def test_refresh_failure_cooldown_is_shared(monkeypatch):
@@ -88,6 +131,13 @@ async def test_local_pages_use_global_offset(monkeypatch, sort):
     first, second, both = await ids(1, 9), await ids(2, 9), await ids(1, 18)
     assert first + second == both
     assert len(set(both)) == 18
+
+
+def test_local_formats_and_external_padding():
+    text = "법제처26-0394, 조심2026지0370, 부동산세제과 1794"
+    assert [item.raw for item in citations.extract_citations(text)] == text.split(", ")
+    assert lookup.external_source_hint("조심2026지0370")["arguments"]["query"] == "조심 2026지0370"
+    assert "조심 2024지0063" in lookup.external_source_hint("조심 2024지63")["queryVariants"]
 
 
 @pytest.mark.parametrize("page, printed, matches", [(146, "44-0-3의2", True), (147, "44-0-3의2", False),

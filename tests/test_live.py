@@ -587,6 +587,23 @@ async def test_maintenance_search_live() -> None:
     )
 
 
+async def test_verify_citations_live() -> None:
+    label, data = await call("verify_tax_citations", {"text": (
+        "서면-2021-법령해석법인-1922(2021.6.16.) 및 기획재정부 조세정책과-1837, 2023.9.5. 참조. "
+        "서면-2099-법인-9999 도 같은 취지이다. 「조세특례제한법」 제29조의7."
+    )})
+
+    assert label == "OK", data
+    by_number = {item["cited"]: item for item in data["items"]}
+    deleted = by_number["서면-2021-법령해석법인-1922"]
+    assert (deleted["existence"], deleted["dateCheck"]) == ("confirmed", "match")
+    assert deleted["maintenance"]["status"] == "deleted"
+    assert deleted["contentCheck"] == "not_checked"
+    assert by_number["기획재정부 조세정책과-1837"]["maintenance"]["status"] == "maintained"
+    assert by_number["서면-2099-법인-9999"]["existence"] == "not_found"
+    assert data["lawCitations"]["status"] == "not_checked"
+
+
 # ─── 심판례: 표기 변형과 미수록 결정 ───────────────────────────────────────────
 
 @pytest.mark.parametrize(

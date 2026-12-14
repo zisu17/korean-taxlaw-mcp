@@ -118,7 +118,8 @@ async def test_no_new_tool_was_added() -> None:
     그대로 지킨다 — 첨부 확인도 ``search_tax_decisions(attachment_status=true)`` 로
     표현한다. 도구 수 상한은 tests/test_tools.py 가 따로 지킨다.
     """
-    assert len(TOOL_NAMES) == 12
+    # 12 → 13: 인용 대조(verify_tax_citations)만 늘었다. 자료 종류별 도구는 여전히 없다.
+    assert len(TOOL_NAMES) == 13
     assert "get_tax_attachment" not in TOOL_NAMES
 
 

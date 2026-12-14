@@ -1,7 +1,7 @@
 """FastMCP 도구 등록.
 
 자료 종류마다 도구를 만들면 20~30개까지 늘어나 모델의 선택 정확도가 떨어진다.
-관련 기능을 도메인 파라미터 기반 통합 도구 9개로 묶었다.
+관련 기능을 도메인 파라미터 기반 통합 도구로 묶었다(국세 10개 + 지방세 3개).
 
 상세 조회는 사이트 액션이 문서 종류와 무관하게 하나(``ASIQTB002PR01``)이므로
 ``get_tax_document`` 하나로 합쳤다. 사용자가 '적부'가 결정례인지 해석례인지 구분하지
@@ -22,6 +22,7 @@ from pydantic import Field
 from . import SERVER_NAME, __version__
 from .config import DEFAULT_GUIDANCE_LIMIT, DEFAULT_SEARCH_LIMIT
 from .payload import prune
+from .citations import MAX_CITATIONS, verify_citations
 from .codes import DECISION_RESULT, TAX_TYPE, TAX_TYPE_ALIAS
 from .doc_number import looks_like_document_number
 from .domains import execution_text, maintenance
@@ -74,8 +75,13 @@ mcp = FastMCP(
         "조세심판원·감사원·법원·헌재 결정례. 도구는 search_local_tax_* / lookup_local_tax_document.\n"
         "취득세·재산세·자동차세·주민세·지방소득세·등록면허세 등은 **지방세**이므로 "
         "search_local_tax_* 를 쓰고, 양도소득세·법인세·부가가치세·상속증여세 등은 국세 도구를 씁니다.\n"
-        "법률·시행령·시행규칙 본문은 다루지 않습니다(법제처 기반 korean-law-mcp 사용). "
-        "문서번호를 알고 있으면 항상 lookup 도구를 먼저 쓰세요. "
+        "법률·시행령·시행규칙 본문과 부칙·시행일·연혁은 다루지 않습니다(법제처 기반 "
+        "korean-law-mcp 사용). 문서번호를 알고 있으면 항상 lookup 도구를 먼저 쓰세요.\n"
+        "예규를 인용하기 전에 응답의 maintenance(세법해석정비)를 확인하세요 — deleted 는 "
+        "삭제된 해석이며, not_listed 는 '목록에 없음'일 뿐 유효성 보증이 아닙니다. "
+        "여러 인용을 한꺼번에 대조하려면 verify_tax_citations 를 쓰세요.\n"
+        "조세심판원 결정은 국세청 수록이 결정일보다 늦습니다. 찾지 못하면 응답의 "
+        "alternateSource 대로 korean-law-mcp 에서 다시 찾으세요. "
         "조회 결과에 없는 내용은 절대 추측·생성하지 마세요."
     ),
 )
@@ -1167,6 +1173,39 @@ async def tax_research(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 10. verify_tax_citations
+# ─────────────────────────────────────────────────────────────────────────────
+
+@mcp.tool(
+    name="verify_tax_citations",
+    description=(
+        "검토서·답변에 인용한 예규·심판례·판례 번호 여러 건을 원천과 한 번에 대조한다"
+        f"(국세+지방세, 호출당 {MAX_CITATIONS}건). citations 에 번호 목록을, 또는 text 에 인용이 "
+        "적힌 문장을 넣는다(번호를 찾아낸다). 항목마다 따로 알려 준다: existence(실재: confirmed | "
+        "not_found | ambiguous | unverified=형식 오류 또는 조회 실패) · dateCheck(인용 일자와 생산일자 일치) · "
+        "maintenance(세법해석정비: deleted 면 삭제된 해석) · contentCheck(항상 not_checked). "
+        "**번호가 실재한다는 것은 인용 내용이 맞다는 뜻이 아니다** — summary·원문과 인용 문장을 "
+        "직접 대조할 것. 법령 조문 인용은 확인하지 않고 lawCitations 로 넘긴다"
+        "(korean-law-mcp legal_analysis)."
+    ),
+)
+@_envelope_errors
+async def verify_tax_citations(
+    citations: Annotated[
+        list[str] | None,
+        Field(description="문서번호·사건번호 목록. 일자를 붙여도 된다(예: '서면-2021-법령해석법인-1922, 2021.06.16.')."),
+    ] = None,
+    text: Annotated[
+        str | None,
+        Field(max_length=20_000, description="인용이 들어 있는 문장·문단. 번호를 추출해 대조한다."),
+    ] = None,
+) -> str:
+    if not citations and not (text and text.strip()):
+        raise NtsError(ErrorCode.INVALID_INPUT, "citations 또는 text 중 하나는 필요합니다.")
+    return _ok(await verify_citations(citations=citations, text=text))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 지방세 (한국지방세연구원 지방세 법령정보시스템)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -1374,6 +1413,7 @@ TOOL_NAMES = [
     "search_tax_forms",
     "search_taxlaw",
     "tax_research",
+    "verify_tax_citations",
     "search_local_tax_interpretations",
     "search_local_tax_decisions",
     "lookup_local_tax_document",

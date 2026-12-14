@@ -133,7 +133,9 @@ async def test_tools_are_registered_and_bounded() -> None:
         tools = await client.list_tools()
     names = {t.name for t in tools}
     assert names == set(TOOL_NAMES)
-    assert len(names) <= 12, "도구 수가 늘었다 — 통합 도구 설계를 다시 보라"
+    # 13번째는 verify_tax_citations 다. 기존 도구의 파라미터로는 "여러 인용을 한 번에
+    # 대조하고 항목별 판정을 돌려준다"는 계약을 표현할 수 없어 따로 두었다.
+    assert len(names) <= 13, "도구 수가 늘었다 — 통합 도구 설계를 다시 보라"
     for tool in tools:
         assert tool.description and len(tool.description) > 60
         assert tool.inputSchema["type"] == "object"
