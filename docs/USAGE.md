@@ -22,6 +22,8 @@
 | 법령 서식·별표 검색 | `search_tax_forms` |
 | 국세 전체 영역 통합 검색 | `search_taxlaw` |
 | 질문과 관련된 근거를 층위별로 수집 | `tax_research` |
+| 인용한 문서번호·사건번호를 한 번에 원본과 대조 | `verify_tax_citations` |
+| 세법해석정비(삭제·유지 사례) 목록 검색 | `search_tax_interpretations(type="maintenance")` |
 | 지방세 유권해석 검색 | `search_local_tax_interpretations` |
 | 지방세 심판·감사·법원·헌재 결정례 검색 | `search_local_tax_decisions` |
 | 지방세 문서번호로 본문 조회 | `lookup_local_tax_document` |
@@ -43,13 +45,197 @@
 예를 들어 `법규재산-0119`처럼 일부만 입력하면 유사 문서를 안내할 수는 있지만 요청한 문서로
 단정하지 않습니다. 구형 문서번호가 여러 문서에 재사용된 경우에는 `context_query`에 문서
 주제의 핵심어를 넣거나, 후보의 `ntstDcmId`를 `get_tax_document`에 전달해 대상을 지정합니다.
-최종 응답의 문서번호는 원본 표기를 따릅니다.
+최종 응답의 문서번호는 원본 표기를 따릅니다. 기관을 생략한 표기는 정비 목록의 별칭으로
+찾습니다. 기관을 명시했는데 다른 기관의 번호만 발견되면 `agencyMismatch: true`와
+`similarDocuments`로 알립니다.
+
+사건번호는 띄어쓰기·하이픈·0 채움이 달라도 같은 번호로 봅니다. `조심 2026중1304`,
+`조심2026중1304`, `조심 2026중 1304`, `조심-2026-중-1304`는 모두 같은 조회이고,
+`조심2025서02155`는 원본 표기인 `조심-2025-서-2155`로 찾습니다.
 
 `search_taxlaw`도 문서번호가 중복되면 같은 오류와 후보 목록을 반환합니다.
 `법인46012-1784 퇴직금`처럼 번호 뒤에 주제를 붙여 구분할 수 있습니다.
+
+검색에서 이미 여러 건이 나온 번호는 `lookup_tax_document`의 `candidates`와 `candidateCount`에
+검색 후보를 담습니다. 정비 목록에서만 추가로 찾은 문서는 `maintenanceCandidates`에 담고
+합계는 `totalCandidateCount`로 표시합니다. 통합검색에서 `maintenanceListChecked: false`가
+보이면 정비 이력까지 확인하려면 단건 조회나 인용 대조를 사용하세요.
+
 유일성 확인은 다음 페이지까지 진행합니다. 검색어별 최대 10페이지(번호 검색 300건,
 문맥 검색 1,000건)를 넘으면 `LOOKUP_INCOMPLETE`로 알리며 정답이나 부존재를 확정하지 않습니다.
 이때는 검색 도구에서 후보를 확인한 뒤 `get_tax_document`에 `ntstDcmId`를 전달하세요.
+
+## 세법해석정비 — 삭제·유지된 예규
+
+국세청은 서로 충돌하거나 상급 해석으로 바뀐 예규를 정리해
+[세법해석정비](https://taxlaw.nts.go.kr/qt/USEQTE001M.do) 목록으로 공개합니다. 삭제된
+사례는 일반 검색에서 빠지지만 문서 자체는 남아 있어, 본문만 보면 폐기된 해석을 현행
+근거로 쓰게 됩니다. 그래서 해석례를 조회하면 이 목록과 대조한 결과를 함께 돌려줍니다.
+
+| `maintenance.status` | 의미 |
+|---|---|
+| `deleted` | 정비로 삭제된 사례. 현행 근거로 쓰지 말고 `maintainedCases`(유지사례)를 확인 |
+| `deletion_scheduled` | 삭제 예정으로 공고된 사례 |
+| `maintained` | 정비에서 유지하기로 한 사례. 함께 삭제된 사례는 `deletedCases` |
+| `not_listed` | 목록에 없음. **유효성 보증이 아님** — 근거 법령의 개정 여부는 따로 확인 |
+| `unknown` | 목록을 받지 못해 확인하지 못함. '정비되지 않았다'는 뜻이 아님 |
+
+- `lookup_tax_document`·`get_tax_document`는 문서의 `maintenance`에 정비 사유, 등록일,
+  짝이 되는 삭제·유지 사례의 문서번호와 `ntstDcmId`를 담습니다.
+- 삭제된 예규는 검색 색인에 없어도 정비 목록의 문서 ID로 본문을 엽니다
+  (`resolvedBy: "maintenance_list"`). '없는 문서'로 답하지 않습니다.
+- `search_tax_interpretations` 결과에는 목록에 있는 항목에만 `maintenanceStatus`가 붙고,
+  대조를 했는지는 `maintenanceCheck.checked`로 알 수 있습니다.
+- 목록 자체를 찾으려면 `search_tax_interpretations(type="maintenance", query="상시근로자 법인전환")`
+  처럼 주제어나 문서번호로 검색합니다.
+- 갱신이 실패하면 마지막 정상 목록을 사용합니다. `listStale`, `lastSuccessfulFetch`(유닉스 초),
+  `refreshError`를 함께 확인하세요. 오래되거나 불완전한 목록에서 일치 항목이 없으면
+  `unknown`입니다. 이런 목록으로 정비 검색이 0건이면 `[UPSTREAM_ERROR]`를 반환합니다.
+- 일반 통합검색과 `tax_research`의 해석례에 `maintenanceCheck.checked: false`가 있으면
+  `get_tax_document(ntst_dcm_id=…)`로 정비 상태를 확인하세요.
+
+지방세 자료에는 이 목록이 없으므로 지방세 응답에는 정비 상태를 붙이지 않습니다.
+
+## 인용 대조
+
+`verify_tax_citations`는 의견서·답변 초안에 적힌 문서번호·사건번호가 실제로 있는지를 한
+번에 확인합니다. `citations`에 번호 목록을 주거나 `text`에 문단을 그대로 넣습니다.
+
+```text
+verify_tax_citations(text="서면-2021-법령해석법인-1922(2021.6.16.) 및 조심 2026중1304 참조")
+```
+
+항목마다 다음을 따로 답합니다.
+
+| 필드 | 값 |
+|---|---|
+| `existence` | `confirmed` 원본에서 확인 · `not_found` 찾지 못함 · `ambiguous` 같은 번호가 여러 건 · `unverified` 번호 형식 오류 또는 원천 조회 실패 |
+| `dateCheck` | `match` · `mismatch`(적힌 일자와 문서 일자가 다름) · `not_cited`(일자를 적지 않음) · `unverified` |
+| `maintenance` | 위 표의 정비 상태. 지방세 문서는 `not_applicable` |
+| `contentCheck` | 실재를 확인한 문서에도 `not_checked` |
+| `inputIndex` · `offset` | 목록의 위치 또는 문단에서 번호가 시작하는 문자 위치. 둘 다 0부터 시작 |
+
+- **문서가 실재한다는 것과 인용이 옳다는 것은 다릅니다.** 이 도구는 그 문서가 인용한
+  취지를 뒷받침하는지 읽지 않습니다. `contentCheck`가 `not_checked`인 이유입니다.
+- `not_found`와 `unverified`를 구분합니다. 원본 조회가 실패한 건은 '없는 문서'가 아니라
+  `unverified`로 남깁니다.
+- 같은 번호가 반복돼도 입력 순서와 일자별 판정을 유지합니다. 연도가 없는 번호는
+  검색 결과와 정비 목록을 문서 ID로 합친 뒤 생산일자가 일치하는 후보를 찾습니다.
+  일련번호가 허용 자릿수를 넘으면 번호 전체를 보존하고 `unverified`로 남깁니다.
+- 한 번에 10건까지 대조하고 나머지는 `skipped`에 번호를 적어 돌려줍니다.
+- 「소득세법」 제59조의2 같은 조문 인용은 대조하지 않고 `lawCitations`에 모아
+  korean-law-mcp로 확인하도록 넘깁니다.
+- 국세청에 없는 심판례·판례에는 아래의 `alternateSource`가 함께 붙습니다.
+
+## 국세청에 없는 심판례·판례
+
+국세청은 조세심판원 결정을 결정일보다 늦게 수록하고, 법원 판례도 전부 싣지 않습니다.
+사건번호 형식의 조회가 `NOT_FOUND`이면 오류의 `detail`에 다음이 들어갑니다.
+
+- `alternateSource`: 법제처 자료에서 다시 찾을 호출(`provider`, `tool`, `arguments`).
+  심판례는 `search_decisions(domain="tax_tribunal", query="조심 2026중1304")`로 다시 찾습니다.
+  지방세 심판례는 `조심 2026지0370`처럼 앞자리 0을 유지합니다. 짧은 일련번호는
+  `queryVariants`의 4자리 표기도 확인하세요. 결과의 청구번호 전체를 대조해야 합니다.
+  판례·헌재 결정은 `options.caseNumber`에 사건번호를 넣은 형태입니다.
+- `coverage.latestProductionDate`: 국세청이 수록한 가장 최근 심판 결정일. 찾는 결정이 이
+  날짜보다 뒤라면 아직 수록되지 않았을 가능성이 큽니다.
+
+이 서버는 법제처 자료를 직접 조회하지 않습니다. 대신 조회에 필요한 인수를 그대로 넘겨
+주며, 그쪽에서 확인한 문서는 출처를 법제처로 적어야 합니다. 예규에는 대체 원천이 없으므로
+`alternateSource`를 붙이지 않습니다.
+
+## 날짜와 정렬
+
+원본에는 날짜가 두 가지 있고 서로 수개월씩 차이 날 수 있습니다.
+
+| 날짜 | 의미 | 응답 필드 |
+|---|---|---|
+| 생산일자 | 회신일·결정일·선고일 | `registrationDate`(상세에서는 `productionDate`도 같은 값) |
+| 등록일자 | 국세법령정보시스템에 수록된 날 | `postedDate` |
+
+- `date_from`/`date_to`는 기본이 생산일자 기준입니다. 수록일로 거르려면
+  `date_basis="posted"`를 줍니다. 적용한 기준은 응답의 `dateBasis`에 적힙니다.
+- `sort`는 `relevance`(적합도) · `latest`(생산일자 최신) · `oldest` ·
+  `recently_posted`(최근 수록) 중에서 고릅니다. 생략하면 검색어가 있을 때 적합도순,
+  없을 때 최신순이며, 실제 적용한 정렬은 응답의 `sort`에 적힙니다.
+- "최근 올라온 심판례"는 `sort="recently_posted"`, "최근 결정된 심판례"는
+  `sort="latest"`입니다.
+- 지방세 검색은 원천이 제공하는 `relevance`(기본, 정확도순)와 `latest`(최신순) 두 가지를
+  지원합니다. 지방세 원천에는 생산일자·등록일자 구분이 없어 `date_basis`와
+  `recently_posted`는 없습니다. 여러 자료 종류를 함께 최신순으로 찾으면 종류별 결과를
+  날짜순으로 합친 뒤 전체 목록에서 요청한 페이지를 자릅니다. 날짜가 같으면 자료 종류
+  순서와 원천의 표시 순서를 유지합니다. 뒤쪽 페이지일수록 요청 횟수가 늘어납니다.
+
+## 기본통칙·집행기준 조항 조회
+
+- 목록은 전체 건수(`total`)를 밝히고 `page`/`limit`으로 끝까지 넘길 수 있습니다
+  (법인세법 기본통칙은 551건). `hasMore`가 `true`이면 다음 쪽이 있습니다.
+- `search_tax_guidance`의 `article`에 조문(`제52조`, `59의2`)을 주면 그 조문에 딸린 조항만
+  고릅니다. `query`에는 조항번호(`52-0-1`)나 공백으로 나눈 낱말을 넣을 수 있으며 낱말은
+  모두 포함된 조항만 남습니다.
+- `get_tax_guidance`는 `number`(조항번호), `title`(조항명 일부), `item_id` 중 하나로 한 건을
+  돌려줍니다. 조항명이 여러 건에 걸리면 첫 건을 주고 나머지를 `otherMatches`로 알립니다.
+- 집행기준은 `law_name`에 법령명을 줘도 해당 발간물을 찾습니다(`법인세법` → 법인세 집행기준,
+  `상속세 및 증여세법` → 상속증여세 집행기준). 소득세법은 종합소득세·양도소득세 집행기준
+  두 권으로 나뉘어 있어 `article`이나 `number`로 조문을 알려 주어야 합니다(제88조~제118조는
+  양도소득세).
+
+### 집행기준 본문
+
+원본은 집행기준의 조항 본문을 따로 주지 않습니다. `get_tax_guidance`는 국세청이 배포하는
+연도별 PDF에서 해당 조항만 발췌해 `item.text`로 돌려주고 출처를 함께 적습니다.
+
+- `textSource.pages`: 발췌한 PDF 쪽 범위. `pdf.url`은 그 PDF의 주소입니다.
+- 인쇄 번호로도 조회할 수 있습니다. 법인세법 2026년판의 `44-0-3의2`와 목차 번호
+  `44-0-32`는 같은 조항입니다. 같은 판의 제목·시작 쪽·인쇄 번호를 확인한 경우에만
+  두 번호를 연결합니다. `item.number`는 목차 번호이고 `textSource.numberInPdf`는
+  목차와 다를 때 표시하는 인쇄 번호입니다.
+- PDF를 기계 추출한 글이라 표·산식·각주는 깨질 수 있습니다. 숫자나 계산 예시는 PDF에서
+  다시 확인하세요.
+- 조항 표지를 찾지 못하거나 PDF를 받지 못하면 본문 없이 `textUnavailableReason`에 사유를
+  적고 `pdf.url`과 `pdfPage`만 줍니다. 옆 조항의 문장을 대신 내놓지 않습니다.
+
+## tax_research 검색어
+
+- 질문 전체에서 긴 낱말을 우선해 최대 6개를 원래 어순으로 뽑습니다. 개수 제한으로 빠진
+  낱말은 `extracted.omittedKeywords`에서 확인합니다. 직접 정하려면 `keywords`에 넣습니다
+  (`extracted.keywordSource`가 `caller`로 바뀝니다).
+- 모든 낱말을 포함한 검색 결과가 부족하면 조건을 단계적으로 풉니다. 이때 층에
+  `relaxed: true`와 시도한 검색(`searches`)을 남기고, 완화된 조건으로 찾은 항목에는
+  `matchedBy`를 붙입니다. 완화된 결과는 관련성이 낮을 수 있습니다.
+- `law`와 `article`을 주면 기본통칙·집행기준 층은 그 조문에 딸린 조항을 우선 고릅니다
+  (`selectedBy`).
+- `relax=false`로 지정하면 국세 해석례·결정례·판례는 모든 검색어가 일치해야 합니다.
+  기본값은 `true`입니다. `total`은 최초 조건의 전체 건수이고 `returned`는 실제 반환 건수입니다.
+  여러 조건을 시도했을 때는 `strictTotal`에도 최초 조건의 건수를 표시합니다.
+- 법령 층은 조회하지 않고 `followUp`에 korean-law-mcp로 부칙을 확인할 호출을 남깁니다.
+  과세기간별 특례·경과조치는 본문 조문이 아니라 부칙에 있는 경우가 많습니다.
+
+## 응답 상태 읽기
+
+응답 첫 줄의 라벨과 본문 필드로 다음 상태를 구분합니다.
+
+| 상태 | 표시 |
+|---|---|
+| 정상 | `[OK]` |
+| 검색 0건 | 단독 검색과 통합검색 전체가 0건이면 `[NOT_FOUND]`. 통합검색의 일부 영역은 `total: 0`, `tax_research`의 개별 층은 `status: "empty"` 가능 |
+| 범위 밖 페이지 | `[NOT_FOUND]`의 `error.detail`에 `total`·`page`·`limit` 표시. 검색 조건을 유지하고 페이지를 조정 |
+| 조회 범위 제한 | `[LOOKUP_INCOMPLETE]`, 또는 `[NOT_FOUND]`의 `coverage`·`alternateSource` |
+| 일부만 반환 | `hasMore: true`, `partialErrors`, `skipped`, 본문이 잘렸을 때의 `fullTextTruncated`와 본문 끝의 절단 안내문 |
+| 조건을 풀어 찾음 | `relaxed: true`, `matchedBy` |
+| 정비·삭제된 자료 | `maintenance.status`, `maintenanceStatus` |
+| 본문 미확보 | `[DETAIL_NOT_AVAILABLE]`, 또는 `[OK]`에 `textUnavailableReason` |
+| 첨부 확인 필요 | `attachment`, `attachments`, `pdf.url`과 `pdfPage` |
+| 원본 오류 | `[UPSTREAM_ERROR]` · `[TIMEOUT]` · `[RATE_LIMITED]` · `[PARSE_ERROR]` |
+| 확인하지 못함 | `existence: "unverified"`, `maintenance.status: "unknown"`, `maintenanceCheck.checked: false` |
+
+'결과 없음'과 '확인하지 못함'은 다른 상태입니다. 뒤쪽은 다시 조회해야 하며 자료가 없다고
+답할 근거가 아닙니다.
+
+일반 국세 문서의 HTML이 비어 있거나 첨부 안내뿐이면 `bodyUnavailable`을 표시합니다.
+공개 파일 목록이 있으면 `attachments`에 파일명·크기·다운로드 주소를 담습니다.
+`availabilityCheck: "metadata_only"`는 파일 내용을 열어 보지 않았다는 뜻입니다.
+목록을 확인하지 못하면 `attachmentError`를 확인하세요.
 
 ## 별도 자료 유형 검색
 
@@ -104,8 +290,12 @@
 - 법률·시행령·시행규칙 본문은 국가법령정보센터 기반의
   [chrisryugj/korean-law-mcp](https://github.com/chrisryugj/korean-law-mcp)에서 조회할 수 있습니다.
 - 일반 판례 전체가 아니라 원본 시스템에서 조세 자료로 분류한 문서를 조회합니다.
-- 원본이 본문을 제공하지 않는 세법집행기준, 일부 고시·훈령, 서식 파일은 메타데이터나
-  파일 식별자만 반환합니다.
+- 원본이 본문을 제공하지 않는 일부 고시·훈령과 서식 파일은 메타데이터나 파일 식별자만
+  반환합니다. 세법집행기준은 PDF에서 조항 본문을 발췌하며, 발췌하지 못한 조항은 원문
+  위치만 안내합니다.
+- 세법해석정비 목록은 국세청이 정비해 공개한 건만 담습니다. 법령 개정으로 효력을 잃었지만
+  정비되지 않은 예규는 `not_listed`로 나옵니다.
+- 조문·부칙·시행일은 이 서버가 판단하지 않습니다. 적용 시점은 korean-law-mcp로 확인하세요.
 - 상세한 지원·미지원 범위는 [지원 범위 조사](INVESTIGATION.md)를 참고하세요.
 
 이 서버는 원문 검색과 구조화를 위한 데이터 접근 계층이며 세무 자문을 제공하지 않습니다.
