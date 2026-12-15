@@ -143,6 +143,18 @@ def test_rate_buckets_are_separate_objects() -> None:
     assert upstream_limiter is not olta_limiter
 
 
+def test_bucket_reports_time_until_full() -> None:
+    """실제 사이트 시험은 이 값만큼 기다린다. 0 이 일찍 나오면 한도를 넘겨 보낸다."""
+    from korean_taxlaw_mcp.rate_limit import TokenBucket
+
+    bucket = TokenBucket(60, 20)
+    assert bucket.seconds_until_full() == 0.0           # 아직 안 씀
+    assert bucket.take(20, now=100.0).ok
+    assert bucket.seconds_until_full(now=100.0) == 20.0  # 분당 60 → 20개 채우는 데 20초
+    assert bucket.seconds_until_full(now=110.0) == 10.0
+    assert bucket.seconds_until_full(now=130.0) == 0.0
+
+
 def test_sites_point_at_different_origins() -> None:
     from korean_taxlaw_mcp.config import NTS, OLTA
 

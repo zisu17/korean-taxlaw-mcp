@@ -45,7 +45,7 @@ MCPB 0.4의 `uv` 런타임을 지원하는 데스크톱 클라이언트용 패�
 ```bash
 npx --yes @anthropic-ai/mcpb validate manifest.json
 mkdir -p dist
-npx --yes @anthropic-ai/mcpb pack . dist/korean-taxlaw-mcp-2.1.3.mcpb
+npx --yes @anthropic-ai/mcpb pack . dist/korean-taxlaw-mcp-2.1.4.mcpb
 ```
 
 릴리스 버전을 바꾸면 `manifest.json`의 `version`과 출력 파일명도 함께 바꿉니다.

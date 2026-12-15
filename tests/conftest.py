@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 import pathlib
+import time
 
 import pytest
 
@@ -73,26 +74,33 @@ def html_fixture():
 
 
 @pytest.fixture(autouse=True)
-def _isolate_shared_state():
+def _isolate_shared_state(request):
     """캐시와 요청 한도는 모듈 수준 싱글턴이다. 테스트 간에 새게 두면
-    앞 테스트가 버킷을 비워 뒤 테스트가 RATE_LIMITED 로 실패한다."""
+    앞 테스트가 버킷을 비워 뒤 테스트가 RATE_LIMITED 로 실패한다.
+
+    실제 사이트 시험은 버킷을 다시 채우지 않고 저절로 찰 때까지 기다린다. 채우면
+    한도가 꺼진 것과 같아 시험 84개가 2분 남짓에 몰린다(실측: 2026-12-15 많은 측정 뒤
+    이 시험 도중 국세청이 응답을 끊었다)."""
     from korean_taxlaw_mcp.cache import cache
     from korean_taxlaw_mcp.domains import execution_text, maintenance
     from korean_taxlaw_mcp.olta_client import olta_limiter
     from korean_taxlaw_mcp.rate_limit import upstream_limiter
 
-    cache.clear()
-    maintenance.reset()
-    execution_text.reset()
-    upstream_limiter.reset()
-    olta_limiter.reset()
+    live_site = request.node.path.name == "test_live.py"
+
+    def isolate() -> None:
+        cache.clear()
+        maintenance.reset()
+        execution_text.reset()
+        if not live_site:
+            upstream_limiter.reset()
+            olta_limiter.reset()
+
+    isolate()
+    if live_site:
+        time.sleep(max(upstream_limiter.seconds_until_full(), olta_limiter.seconds_until_full()))
     yield
-    cache.clear()
-    maintenance.reset()
-    execution_text.reset()
-    upstream_limiter.reset()
-    olta_limiter.reset()
-    upstream_limiter.reset()
+    isolate()
 
 
 #: 실제 국세청 서버를 때리는 테스트는 기본으로 건너뛴다.

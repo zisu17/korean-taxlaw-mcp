@@ -45,6 +45,14 @@ class TokenBucket:
         deficit = min(n, self._burst) - self._tokens
         return Verdict(False, max(1, int(deficit / self._rate * 60) + 1))
 
+    def seconds_until_full(self, now: float | None = None) -> float:
+        """버킷이 다시 가득 차기까지 남은 초. 실제 사이트 시험이 시험 사이에 기다리는 데 쓴다."""
+        if self._rate <= 0 or self._last == 0.0:
+            return 0.0
+        current = time.monotonic() if now is None else now
+        tokens = min(self._burst, self._tokens + (current - self._last) / 60.0 * self._rate)
+        return (self._burst - tokens) / self._rate * 60.0
+
     def reset(self) -> None:
         """버킷을 가득 찬 상태로 되돌린다. 테스트 격리용."""
         self._tokens = float(self._burst)

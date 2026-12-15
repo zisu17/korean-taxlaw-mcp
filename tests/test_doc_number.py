@@ -98,6 +98,23 @@ def test_layout_c_old_ministry_style() -> None:
     assert p.serial == "104"
 
 
+def test_site_date_suffix_is_not_part_of_number() -> None:
+    """사이트는 옛 부처 번호 뒤에 회신일을 붙여 둔다(실측: 「2025 세법해석 사례집」 수록 문서).
+    날짜까지 번호로 읽으면 실재 문서를 '없음'으로 답한다."""
+    site = "기획재정부 부가가치세제과-303(2024.05.08.)"
+    assert parse_doc_number(site).canonical == "기획재정부 부가가치세제과-303"
+    assert is_same_doc_number(site, "기획재정부 부가가치세제과-303")
+    assert is_same_doc_number("서면-2026-법규재산-0119(2026. 8. 11.)", TARGET)
+    # 번호는 해마다 다시 쓰인다 — 양쪽 날짜가 다르면 다른 문서다
+    assert not is_same_doc_number(site, "기획재정부 부가가치세제과-303(2014.05.08.)")
+
+
+def test_distinct_reply_dates_with_identical_digits() -> None:
+    number = "기획재정부 부가가치세제과-303"
+    assert not is_same_doc_number(f"{number}(2024.1.11.)", f"{number}(2024.11.1.)")
+    assert is_same_doc_number(f"{number}(2024.1.11.)", f"{number}(2024.01.11.)")
+
+
 @pytest.mark.parametrize(
     "raw,expected_class",
     [

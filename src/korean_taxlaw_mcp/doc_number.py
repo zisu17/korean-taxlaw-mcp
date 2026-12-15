@@ -57,6 +57,8 @@ _LAYOUT_A_TYPES = {"사전", "서면", "기준", "고시", "조심", "심판", "
 _YEAR_RE = re.compile(r"^(19|20)\d{2}$")
 _DASHES = re.compile(r"[‐-―⁃−﹘﹣－~∼]")
 _MIDDOTS = re.compile(r"[·•・]")
+#: 사이트가 옛 부처 번호 뒤에 붙여 두는 회신일(예: ``…-303(2024.05.08.)``). 번호의 일부가 아니다.
+_DATE_SUFFIX = re.compile(r"\s*\(\s*((?:19|20)\d{2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.?\s*\)$")
 _KEY_STRIP = re.compile(r"[\s\-·・.,_()（）]")
 
 
@@ -214,7 +216,7 @@ def parse_doc_number(raw: str | None) -> ParsedDocNumber:
     실패해도 예외를 던지지 않고 ``structured=False`` 로 돌려준다 — 파싱 실패는
     "이 입력은 키워드로 취급한다"는 뜻이고, 오류가 아니다.
     """
-    cleaned = _fold(_HIGHLIGHT.sub("", str(raw or "")))
+    cleaned = _DATE_SUFFIX.sub("", _fold(_HIGHLIGHT.sub("", str(raw or ""))))
     cleaned = _dedupe_type_prefix(_strip_leading_labels(cleaned))
     cleaned = _dedupe_type_prefix(cleaned)
 
@@ -311,6 +313,11 @@ def _parse_parts(parts: list[str]) -> ParsedDocNumber | None:
     )
 
 
+def _suffix_date(s: str | None) -> tuple[int, ...] | None:
+    m = _DATE_SUFFIX.search(_fold(_HIGHLIGHT.sub("", str(s or ""))))
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
 def is_same_doc_number(a: str | None, b: str | None) -> bool:
     """두 문서번호가 **같은 문서**를 가리키는지.
 
@@ -318,6 +325,11 @@ def is_same_doc_number(a: str | None, b: str | None) -> bool:
     4자리 0 패딩이라 ``0119`` 와 ``119`` 는 같은 문서다). 구조가 안 잡히면 비교키
     완전 일치만 인정한다. 어느 쪽도 **부분일치는 인정하지 않는다.**
     """
+    # 비교키는 구분자를 지워 1.11과 11.1을 구분하지 못하므로 회신일부터 비교한다.
+    da, db = _suffix_date(a), _suffix_date(b)
+    if da and db and da != db:
+        return False
+
     ka, kb = comparison_key(a), comparison_key(b)
     if ka and ka == kb:
         return True
