@@ -2,11 +2,20 @@ name: Live upstream tests
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "0 21 * * 2" # 매주 수요일 06:00 KST
+    inputs:
+      confirm:
+        description: "국세청과 OLTA에 실제 요청을 보냅니다. 실행하려면 LIVE 입력"
+        required: true
+        type: string
+      suite:
+        description: "전체 검사는 별도 승인 후 선택"
+        type: choice
+        options: [smoke, full]
+        default: smoke
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: live-upstream-tests
@@ -14,11 +23,24 @@ concurrency:
 
 jobs:
   live-test:
+    if: inputs.confirm == 'LIVE' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
 
     steps:
+      - name: Enforce 30-minute cooldown across runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/live-tests.yml/runs?status=completed&per_page=30" \
+            --jq '[.workflow_runs[] | select(.conclusion != "skipped") | .updated_at] | max // empty')
+          if [[ -n "$last" ]] && (( $(date +%s) - $(date -d "$last" +%s) < 1800 )); then
+            echo "::error::최근 실행 종료 후 30분 동안 실서버 테스트를 차단합니다."
+            exit 1
+          fi
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
@@ -27,7 +49,11 @@ jobs:
           enable-cache: true
       - name: Install dependencies
         run: uv sync --locked --extra dev
-      - name: Run tests against the NTS service
+      - name: Run selected NTS and OLTA tests
         env:
           NTS_LIVE: "1"
-        run: uv run pytest -q tests/test_live.py
+          SUITE: ${{ inputs.suite }}
+        run: |
+          args=(--live)
+          if [[ "$SUITE" == full ]]; then args+=(--full); fi
+          uv run --locked pytest -q tests/test_live.py "${args[@]}"

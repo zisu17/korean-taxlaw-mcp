@@ -1,6 +1,6 @@
 """실제 국세법령정보시스템 대상 통합 테스트.
 
-`NTS_LIVE=1 pytest` 로만 돈다. 두 가지를 확인한다.
+`NTS_LIVE=1 pytest --live` 로만 돈다. 두 가지를 확인한다.
 
 요구 사양의 검증 케이스가 실제 데이터에서 통과하는지 확인한다. fixture만으로는 알 수
 없는 사이트 응답 구조의 변경도 여기서 잡는다.
@@ -21,10 +21,6 @@ from korean_taxlaw_mcp.domains.documents import (
 )
 from korean_taxlaw_mcp.query import SORT
 from korean_taxlaw_mcp.server import mcp
-
-from .conftest import live
-
-pytestmark = live
 
 
 @pytest.fixture(autouse=True)
@@ -230,6 +226,7 @@ async def test_section_split_survives_on_live_data(document_number, required_sec
 
 # ─── 행정 해석기준 · 서식 ──────────────────────────────────────────────────────
 
+@pytest.mark.smoke
 async def test_basic_ruling_live() -> None:
     label, data = await call(
         "search_tax_guidance",
@@ -259,6 +256,7 @@ async def test_notice_directive_live(kind: str) -> None:
     assert data["items"]
 
 
+@pytest.mark.smoke
 async def test_forms_live() -> None:
     label, data = await call("search_tax_forms", {"query": "상속세", "limit": 5})
     assert label == "OK", data
@@ -743,6 +741,7 @@ async def test_tax_research_live_hands_over_the_supplementary_provisions() -> No
 
 # ─── 지방세 정렬 ───────────────────────────────────────────────────────────────
 
+@pytest.mark.smoke
 async def test_local_latest_sort_live() -> None:
     """사이트의 정렬 선택값(DATE)이 그대로 먹는지. 같은 조건이면 건수는 정렬과 무관해야 한다."""
     args = {"query": "취득세 중과", "type": "mois", "limit": 10}

@@ -161,3 +161,12 @@ def test_sites_point_at_different_origins() -> None:
     assert NTS.origin == "https://taxlaw.nts.go.kr"
     assert OLTA.origin == "https://www.olta.re.kr"
     assert NTS.name != OLTA.name
+
+
+def test_readme_pypi_badge_matches_package_version() -> None:
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    assert f"/badge/PyPI-v{version}-" in (root / "README.md").read_text(encoding="utf-8")

@@ -4,9 +4,10 @@ import gzip
 import json
 import os
 import pathlib
-import time
 
 import pytest
+
+from .live_guard import LiveGuard, block_network, mode
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
@@ -73,20 +74,62 @@ def html_fixture():
     return load_html
 
 
-@pytest.fixture(autouse=True)
-def _isolate_shared_state(request):
-    """캐시와 요청 한도는 모듈 수준 싱글턴이다. 테스트 간에 새게 두면
-    앞 테스트가 버킷을 비워 뒤 테스트가 RATE_LIMITED 로 실패한다.
+def pytest_addoption(parser):
+    parser.addoption("--live", action="store_true", help="NTS_LIVE=1과 함께 실서버 smoke 검사")
+    parser.addoption("--full", action="store_true", help="--live 대상 전체 선택")
 
-    실제 사이트 시험은 버킷을 다시 채우지 않고 저절로 찰 때까지 기다린다. 채우면
-    한도가 꺼진 것과 같아 시험 84개가 2분 남짓에 몰린다(실측: 2026-12-15 많은 측정 뒤
-    이 시험 도중 국세청이 응답을 끊었다)."""
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "smoke: 실서버 최소 검사")
+    # 환경변수 PYTEST_ADDOPTS나 설정 파일만으로는 실서버를 열지 않는다.
+    selected = mode(config.invocation_params.args, os.getenv("NTS_LIVE") == "1")
+    if selected != "offline" and (getattr(config.option, "numprocesses", None)
+                                  or hasattr(config, "workerinput")):
+        raise pytest.UsageError("실서버 병렬 테스트는 허용하지 않습니다.")
+    config.live_mode = selected
+    patch = pytest.MonkeyPatch()
+    config.add_cleanup(patch.undo)
+    block_network(patch, offline=selected == "offline")
+
+
+def pytest_collection_modifyitems(config, items):
+    def selected(item):
+        if item.path.name != "test_live.py":
+            return config.live_mode == "offline"
+        return config.live_mode == "full" or (
+            config.live_mode == "smoke" and item.get_closest_marker("smoke") is not None
+        )
+
+    keep, drop = [], []
+    for item in items:
+        (keep if selected(item) else drop).append(item)
+    config.hook.pytest_deselected(items=drop)
+    items[:] = keep
+
+
+@pytest.fixture(scope="session")
+def _live_guard(pytestconfig):
+    limits = {"smoke": 15, "full": 240}
+    guard = LiveGuard(limits[pytestconfig.live_mode],
+                      pathlib.Path.home() / ".cache" / "korean-taxlaw-mcp" / "last-live")
+    guard.reserve()
+    return guard
+
+
+@pytest.fixture(autouse=True)
+def _isolate_shared_state(request, monkeypatch):
+    """오프라인에서만 요청 한도를 초기화한다."""
     from korean_taxlaw_mcp.cache import cache
     from korean_taxlaw_mcp.domains import execution_text, maintenance
     from korean_taxlaw_mcp.olta_client import olta_limiter
     from korean_taxlaw_mcp.rate_limit import upstream_limiter
 
     live_site = request.node.path.name == "test_live.py"
+    if live_site:
+        if request.config.live_mode == "offline":
+            pytest.fail("실서버 테스트가 잠겨 있습니다.")
+        guard = request.getfixturevalue("_live_guard")
+        guard.install(monkeypatch)
 
     def isolate() -> None:
         cache.clear()
@@ -97,16 +140,7 @@ def _isolate_shared_state(request):
             olta_limiter.reset()
 
     isolate()
-    if live_site:
-        time.sleep(max(upstream_limiter.seconds_until_full(), olta_limiter.seconds_until_full()))
     yield
     isolate()
-
-
-#: 실제 국세청 서버를 때리는 테스트는 기본으로 건너뛴다.
-#: CI 가 남의 공개 서비스를 매 실행마다 두드리면 안 되고, 사이트 장애가 우리 빌드를
-#: 깨뜨려서도 안 된다. NTS_LIVE=1 을 줄 때만 돈다.
-live = pytest.mark.skipif(
-    os.environ.get("NTS_LIVE") != "1",
-    reason="실제 국세청 서버 호출 테스트 — NTS_LIVE=1 로 활성화",
-)
+    if live_site and guard.stopped:
+        pytest.exit(guard.stopped, returncode=1)

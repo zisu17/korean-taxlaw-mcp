@@ -1,7 +1,7 @@
 # korean-taxlaw-mcp
 
 [![Tests](https://github.com/zisu17/korean-taxlaw-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/zisu17/korean-taxlaw-mcp/actions/workflows/tests.yml)
-[![PyPI](https://img.shields.io/pypi/v/korean-taxlaw-mcp)](https://pypi.org/project/korean-taxlaw-mcp/)
+[![PyPI](https://img.shields.io/badge/PyPI-v2.1.5-0073B7)](https://pypi.org/project/korean-taxlaw-mcp/)
 ![Python 3.11 이상](https://img.shields.io/badge/Python-3.11%2B-3776AB)
 [![MIT License](https://img.shields.io/badge/License-MIT-green)](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/LICENSE)
 
