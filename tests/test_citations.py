@@ -81,10 +81,15 @@ def test_law_articles_are_listed_but_not_treated_as_documents() -> None:
             "대법원-2025-두-35102", "court",
             [("national", None), ("local", ["court", "constitutional"])],
         ),
-        ("부동산세제과-1794", "department", [("local", ["interpretation", "moleg"]), ("national", None)]),
-        ("지방세운영과-123", "department", [("local", ["interpretation", "moleg"]), ("national", None)]),
-        ("재산세과-200", "department", [("national", None), ("local", ["interpretation", "moleg"])]),
-        ("부가46015-2224", "legacy", [("national", None), ("local", ["interpretation", "moleg"])]),
+        ("부동산세제과-1794", "department", [("local", ["interpretation", "moleg", "local_gov"]), ("national", None)]),
+        ("지방세운영과-123", "department", [("local", ["interpretation", "moleg", "local_gov"]), ("national", None)]),
+        ("재산세과-200", "department", [("national", None), ("local", ["interpretation", "moleg", "local_gov"])]),
+        ("부가46015-2224", "legacy", [("national", None), ("local", ["interpretation", "moleg", "local_gov"])]),
+        # 자치단체 회신 부서명은 지방세 원천을 먼저 본다
+        ("서울세제-4822", "department", [("local", ["interpretation", "moleg", "local_gov"]), ("national", None)]),
+        ("세제과-1574", "department", [("local", ["interpretation", "moleg", "local_gov"]), ("national", None)]),
+        # 기획재정부 재산세제과는 국세다 — '세제과' 가 들어 있다고 지방세로 보내지 않는다
+        ("재산세제과-123", "department", [("national", None), ("local", ["interpretation", "moleg", "local_gov"])]),
     ],
 )
 def test_number_shape_decides_where_to_look(number: str, kind: str, expected: list) -> None:
@@ -224,7 +229,7 @@ async def test_local_tax_number_is_checked_at_the_local_source_only(upstream, mo
     assert item["dateCheck"] == "match"
     # 지방세 원천에는 정비 목록이 없다 — 상태를 추정하지 않는다
     assert item["maintenance"] == {"status": "not_applicable"}
-    assert asked[0]["kinds"] == ["interpretation", "moleg"]
+    assert asked[0]["kinds"] == ["interpretation", "moleg", "local_gov"]
     assert asked[0]["include_full_text"] is False
 
 

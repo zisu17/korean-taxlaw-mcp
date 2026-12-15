@@ -28,7 +28,7 @@ from typing import Any
 
 from .doc_number import comparison_key, parse_doc_number
 from .domains import maintenance
-from .domains.local_tax import INTERPRETATION_KINDS, lookup_local_by_document_number
+from .domains.local_tax import LOOKUP_INTERPRETATION_KINDS, lookup_local_by_document_number
 from .domains.lookup import external_source_hint, lookup_by_document_number, tribunal_coverage
 from .errors import ErrorCode, NtsError
 from .payload import drop_empty
@@ -73,7 +73,8 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("moleg", re.compile(r"(법제처\s*\d{2})\s*-\s*(\d{1,6})")),
     ("department", re.compile(
         r"(?:(기획재정부|재정경제부|국세청|행정안전부|행정자치부|법제처)\s+)?"
-        r"([가-힣]{2,14}\d?(?:과|팀|담당관|실))(?:\s*-\s*|\s+)(\d{1,6})"
+        # 서울세제·서울세무는 '과' 없이 쓰는 자치단체 회신 번호다(실측 표본의 절반).
+        r"([가-힣]{2,14}\d?(?:과|팀|담당관|실)|서울세제|서울세무)(?:\s*-\s*|\s+)(\d{1,6})"
     )),
     # 부가46015-2224 / 서삼46015-10310 (옛 문서번호)
     ("legacy", re.compile(r"(?<![가-힣])([가-힣]{2,4}\d{5})\s*-\s*(\d{1,6})")),
@@ -91,6 +92,9 @@ _LAW_CITATION = re.compile(
 _COURT_FULL = {"대법": "대법원", "헌재": "헌법재판소"}
 #: 지방세 유권해석을 내는 부서 이름에 들어가는 말. 국세·지방세 중 어디를 먼저 볼지 정한다.
 _LOCAL_DEPARTMENT_HINT = ("지방", "부동산세제")
+#: 자치단체 질의회신의 부서명(실측). 기획재정부 '재산세제과' 처럼 앞말이 붙은 국세 부서와
+#: 섞이지 않게 통째로 같을 때만 지방세로 본다.
+_LOCAL_GOV_DEPARTMENTS = ("세제과", "세정과", "서울세제", "서울세무")
 _LOCAL_AGENCIES = ("행정안전부", "행정자치부")
 
 CONTENT_NOTE = (
@@ -215,7 +219,7 @@ def _is_local_first(citation: Citation) -> bool:
     if citation.kind != "department" or citation.agency:
         return False
     department = citation.number.split("-")[0]
-    return any(hint in department for hint in _LOCAL_DEPARTMENT_HINT)
+    return department in _LOCAL_GOV_DEPARTMENTS or any(hint in department for hint in _LOCAL_DEPARTMENT_HINT)
 
 
 def _brief(document: dict[str, Any]) -> dict[str, Any]:
@@ -342,7 +346,7 @@ def _route(citation: Citation) -> list[tuple[str, list[str] | None]]:
         return [("national", None), ("local", ["court", "constitutional"])]
     if citation.kind in ("review", "ruling"):
         return [("national", None)]
-    local = ("local", list(INTERPRETATION_KINDS))
+    local = ("local", list(LOOKUP_INTERPRETATION_KINDS))
     return [local, ("national", None)] if _is_local_first(citation) else [("national", None), local]
 
 
@@ -352,6 +356,11 @@ async def _check_local(citation: Citation, kinds: list[str] | None, *, brief: bo
         number, kinds=kinds, include_full_text=False, body_limit=500,
         metadata_only=brief, cited_date=citation.cited_date,
     )
+    if outcome.get("ambiguous"):
+        return {
+            "existence": "ambiguous", "source": "olta", "candidates": outcome["candidates"][:5],
+            "followUp": ["같은 번호의 자치단체 질의회신이 여러 건입니다. 인용의 일자로 대상을 특정하세요."],
+        }
     if not outcome["found"]:
         return {"existence": "not_found", "source": "olta"}
     document = outcome["document"]

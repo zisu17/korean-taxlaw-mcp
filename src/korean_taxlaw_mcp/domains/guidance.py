@@ -25,12 +25,17 @@
 from __future__ import annotations
 
 import re
+from email.utils import parsedate_to_datetime
 from typing import Any
 
+import httpx
+
+from .. import olta_client
 from ..action_client import call_action, get_client
 from ..cache import TTL, cache
-from ..config import NTS_ORIGIN
-from ..errors import ErrorCode, NtsError, not_found
+from ..config import NTS, NTS_ORIGIN, OLTA_ORIGIN
+from ..errors import ErrorCode, NtsError, not_found, upstream
+from ..olta_parse import parse_board_article, parse_board_rows, parse_total
 from ..html_text import html_to_text, truncate
 from ..model import AUTHORITY_LABEL, AuthorityLevel
 from ..query import format_date
@@ -43,6 +48,8 @@ GUIDANCE_LABEL: dict[str, str] = {
     "execution_standard": "세법집행기준",
     "notice": "국세청 고시",
     "directive": "국세청 훈령",
+    "summary_table": "국세청 세목별 요약표",
+    "local_standard_price": "지방세 시가표준액 자료",
 }
 
 _URL: dict[str, str] = {
@@ -50,7 +57,23 @@ _URL: dict[str, str] = {
     "execution_standard": f"{NTS_ORIGIN}/st/USESTE002M.do",
     "notice": f"{NTS_ORIGIN}/st/USESTF001M.do",
     "directive": f"{NTS_ORIGIN}/st/USESTG001M.do",
+    "summary_table": f"{NTS_ORIGIN}/bg/USEBGG001M.do",
+    "local_standard_price": (
+        f"{OLTA_ORIGIN}/cop/bbs/selectBoardList.do?"
+        "bbsId=BBSMSTR_000000000214&menuNo=12090100&upperMenuId=12090000"
+    ),
 }
+
+#: 통칙·집행기준·고시·훈령과 성격이 다른 자료의 권위 설명.
+_NOTE: dict[str, str] = {
+    "summary_table": "국세청 세목별 요약표 (안내용 요약 — 법규 아님. 갱신일을 보고 법령·고시 원문과 대조)",
+    "local_standard_price": (
+        "한국지방세연구원 게시 자료 (행정안전부 고시문·일람표·업무요령 — 내용은 첨부 원문에 있음)"
+    ),
+}
+
+#: 요약표·고시·훈령 본문의 기본 글자 한도. 가산세 요약표는 4만 자, 사무처리규정은 7만 자다.
+DETAIL_TEXT_LIMIT = 6_000
 
 EXECUTION_STANDARD_UNAVAILABLE = (
     "세법집행기준 목록에는 조항 본문이 없습니다(연도별 PDF 로만 배포). 조항 본문은 "
@@ -98,7 +121,7 @@ def _header(kind: str) -> dict[str, Any]:
         "kind": kind,
         "kindLabel": GUIDANCE_LABEL[kind],
         "authorityLevel": str(AuthorityLevel.NTS_GUIDANCE),
-        "authorityNote": AUTHORITY_LABEL[AuthorityLevel.NTS_GUIDANCE],
+        "authorityNote": _NOTE.get(kind) or AUTHORITY_LABEL[AuthorityLevel.NTS_GUIDANCE],
         "sourceUrl": _URL[kind],
     }
 
@@ -529,6 +552,11 @@ async def search_guidance(
         return await get_notices_or_directives(
             kind=kind, query=query, page=page, limit=limit or 20
         )
+    if kind in _LISTS:
+        pool = await _LISTS[kind]()
+        terms = (query or "").split()
+        hits = [i for i in pool if all(t in f"{i.get('group', '')} {i['title']}" for t in terms)]
+        return {**_header(kind), **_window(hits, page, limit or 20)}
     if not law_name:
         pool = (
             await list_basic_ruling_laws()
@@ -549,3 +577,233 @@ async def search_guidance(
         law_name=law_name, revision_year=revision_year, query=query, article=article,
         page=page, limit=limit or 60,
     )
+
+
+# ─── 고시·훈령 1건: 발령 연혁과 본문 ─────────────────────────────────────────
+
+def _as_of(value: str | None) -> str | None:
+    """'2022' → '20221231', '2022-03-01' → '20220301'. 그 날짜까지 발령된 것 중 최신을 고른다."""
+    if not value:
+        return None
+    digits = re.sub(r"\D", "", value)
+    return digits + "1231" if len(digits) == 4 else digits
+
+
+async def get_notice(
+    *, kind: str, notice_id: str, as_of: str | None = None,
+    number: str | None = None, title: str | None = None, body_limit: int | None = None,
+) -> dict[str, Any]:
+    """고시·훈령 1건의 발령 연혁과 고른 발령본의 본문·첨부.
+
+    고시는 본문이 대부분 첨부 고시문에만 있다(실측 표본 14건 전부 첨부, 글 200자 초과는 4건).
+    훈령은 조문 단위 글이 길어(법인세 사무처리규정 249조각·7만 자) 한도를 넘으면 본문 대신
+    조문 목차를 주고 ``number``·``title`` 로 조문을 고르게 한다.
+    """
+    history = (await call_action(
+        "ASISTA011PR03",
+        {"ntarBscId": notice_id, "ntarClCd": "01" if kind == "notice" else "03"},
+        referer=_URL[kind], ttl=TTL.GUIDANCE,
+    ) or {}).get("ntarHsryInqrCtlDVOList") or []
+    history = sorted(history, key=lambda r: str(r.get("ntarPmgDt") or ""), reverse=True)
+    if not history:
+        raise not_found(
+            f"{GUIDANCE_LABEL[kind]} '{notice_id}' 의 발령 연혁이 없습니다.",
+            ["item_id 는 search_tax_guidance 결과의 noticeId 입니다. kind 가 맞는지도 확인하세요."],
+        )
+    cutoff = _as_of(as_of)
+    chosen = next((r for r in history if not cutoff or str(r.get("ntarPmgDt") or "") <= cutoff), None)
+    if not chosen:
+        raise not_found(
+            f"{as_of} 까지 발령된 판이 없습니다.",
+            [f"가장 이른 발령일: {format_date(history[-1].get('ntarPmgDt'))}"],
+        )
+
+    rows = (await call_action(
+        "ASISTA011PR02",
+        {"ntarBscId": notice_id, "ntarBrkdId": chosen["ntarBrkdId"]},
+        referer=_URL[kind], ttl=TTL.DETAIL,
+    ) or {}).get("mndtAmstRuleDetailDVOList") or []
+
+    def revision(r: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in {
+            "promulgationNumber": str(r.get("ntarPmgNo") or "").strip(),
+            "promulgationDate": format_date(r.get("ntarPmgDt")),
+            "enforcementDate": format_date(r.get("ntarEnfrDt")),
+        }.items() if v}
+
+    out: dict[str, Any] = {
+        **_header(kind),
+        "noticeId": notice_id,
+        "title": next((str(r["ntarNm"]).strip() for r in rows if r.get("ntarNm")), None),
+        "revision": revision(chosen),
+        "history": [revision(r) for r in history],
+    }
+    names = [str(r.get("ntarTextNm") or "").strip() for r in rows]
+    wanted = [w.replace(" ", "") for w in (number, title) if w]
+    picked = [r for r, name in zip(rows, names, strict=True)
+              if all(w in name.replace(" ", "") for w in wanted)] if wanted else rows
+    if wanted and not picked:
+        raise not_found(
+            f"'{number or title}' 에 맞는 조문이 없습니다.",
+            ["number·title 없이 호출하면 조문 목차(articles)를 받습니다."],
+        )
+    text = "\n".join(filter(None, (html_to_text(r.get("ntarTextCntn")) for r in picked)))
+    limit = body_limit or DETAIL_TEXT_LIMIT
+    if text and (wanted or len(text) <= limit):
+        cut = truncate(text, limit)
+        out["text"] = cut.text
+        if cut.truncated:
+            out["textTruncated"] = True
+    elif text:
+        out["articles"] = [n for n in names if n]
+        out["textLength"] = len(text)
+        out["textNote"] = "본문이 길어 목차만 실었습니다. number(예: '제12조') 또는 title 로 조문을 고르세요."
+    file = next((r for r in rows if r.get("fleId")), None)
+    if file:
+        out["attachment"] = {"url": attachment_url(str(file["fleId"]), file.get("fleSn") or 0)}
+        if not text:
+            out["textNote"] = "본문이 첨부 고시문에만 있습니다. 내용을 추측하지 말고 attachment.url 원문을 확인하세요."
+    return {k: v for k, v in out.items() if v}
+
+
+# ─── 세목별 요약표 (고시이자율·세율·가산세) ──────────────────────────────────
+
+_SUMMARY_GROUP = re.compile(r"<option value=[\"'](\d{2}00)[\"'][^>]*>([^<]+)</option>")
+_SUMMARY_OPTION = re.compile(r"\.val\('(\d{4})'\)\.text\('([^']+)'\)")
+_CAPTION = re.compile(r"<caption\b.*?</caption>", re.S | re.I)
+_SCROLL_HINT = "테이블을 가로로 스크롤 해주세요."
+_ROW = re.compile(r"<tr\b.*?</tr>", re.S | re.I)
+_BREAK = re.compile(r"\s*(?:<br\s*/?>|\n)\s*", re.I)
+
+
+async def _nts_page(path: str) -> httpx.Response:
+    """국세청 정적 화면 GET. 200 이 아니면 원천 오류다 — 자료가 없다는 뜻이 아니다."""
+    verdict = upstream_limiter.take(1)
+    if not verdict.ok:
+        raise NtsError(
+            ErrorCode.RATE_LIMITED, f"요청 한도 초과: {verdict.retry_after_sec}초 후 재시도하세요.",
+            detail={"retryAfterSec": verdict.retry_after_sec},
+        )
+    try:
+        client = await get_client()
+        response = await client.get(
+            f"{NTS_ORIGIN}{path}", headers={"referer": _URL["summary_table"], "accept": "text/html,*/*"}
+        )
+    except httpx.TimeoutException:
+        raise NtsError(ErrorCode.TIMEOUT, f"국세법령정보시스템 시간 초과 ({NTS.timeout_seconds}s, {path}).")
+    except httpx.HTTPError as exc:
+        raise upstream(f"국세법령정보시스템 요청 실패 ({path}): {exc}", path=path)
+    if response.status_code != 200 or not response.text.strip():
+        raise upstream(f"국세법령정보시스템 HTTP {response.status_code}", path=path, status=response.status_code)
+    return response
+
+
+async def list_summary_tables() -> list[dict[str, Any]]:
+    """요약표 목록. 화면이 스크립트에 박아 둔 선택지를 읽는다(실측 39종)."""
+
+    async def produce() -> list[dict[str, Any]]:
+        page = (await _nts_page("/bg/USEBGG001M.do")).text
+        groups = dict(_SUMMARY_GROUP.findall(page))
+        tables = dict(_SUMMARY_OPTION.findall(page))
+        if not tables:
+            raise NtsError(ErrorCode.PARSE_ERROR, "세목별 요약표 목록을 화면에서 읽지 못했습니다.")
+        return [
+            {"itemId": code, "group": groups.get(code[:2] + "00", "").strip(), "title": name.strip()}
+            for code, name in sorted(tables.items())
+        ]
+
+    return await cache.wrap("summary_table:list", TTL.STATIC, produce)
+
+
+async def get_summary_table(
+    *, item_id: str | None = None, title: str | None = None, body_limit: int | None = None
+) -> dict[str, Any]:
+    tables = await list_summary_tables()
+    wanted = (title or "").replace(" ", "")
+    matches = [t for t in tables if t["itemId"] == item_id] if item_id else [
+        t for t in tables if wanted in f"{t['group']}{t['title']}".replace(" ", "")
+    ]
+    if not matches:
+        raise not_found(
+            f"요약표 '{item_id or title}' 가 목록에 없습니다.",
+            ["search_tax_guidance(kind='summary_table') 로 목록(39종)을 확인하세요."],
+        )
+    table = matches[0]
+    path = f"/html/U_{table['itemId']}.html"
+
+    async def produce() -> dict[str, Any]:
+        response = await _nts_page(path)
+        # 원문은 칸마다 줄을 바꿔 적는다. 한 행을 한 줄로 모아야 칸 구분이 살아남는다.
+        rows = _ROW.sub(lambda m: _BREAK.sub(" ", m.group(0)), _CAPTION.sub("", response.text))
+        text = html_to_text(rows, cell_sep=" | ")
+        lines = [re.sub(r"\s*\|$", "", line) for line in text.split("\n") if line != _SCROLL_HINT]
+        modified = response.headers.get("last-modified")
+        return {
+            "text": "\n".join(lines),
+            "lastModified": parsedate_to_datetime(modified).date().isoformat() if modified else None,
+        }
+
+    got = await cache.wrap(f"summary_table:{table['itemId']}", TTL.GUIDANCE, produce)
+    cut = truncate(got["text"], body_limit or DETAIL_TEXT_LIMIT)
+    out: dict[str, Any] = {
+        **_header("summary_table"),
+        "item": table,
+        "lastModified": got["lastModified"],
+        "tableUrl": f"{NTS_ORIGIN}{path}",
+        "text": cut.text,
+    }
+    if cut.truncated:
+        out["textTruncated"] = True
+    if len(matches) > 1:
+        out["otherMatches"] = [f"{t['itemId']} {t['title']}" for t in matches[1:6]]
+    return {k: v for k, v in out.items() if v}
+
+
+# ─── 지방세 시가표준액 게시 자료 ─────────────────────────────────────────────
+
+async def list_standard_prices() -> list[dict[str, Any]]:
+    """게시판 전체 목록(실측 50건, 한 해 5건쯤 늘어난다). 검색·쪽 나눔은 받아 온 목록에서 한다.
+
+    ponytail: 수백 건이 되면 원천 검색(searchWrd)으로 바꾼다. 지금은 2회 요청으로 전부 받는다.
+    """
+
+    async def produce() -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for page in range(1, 11):
+            html = await olta_client.board_list_html(page)
+            total, got = parse_total(html), parse_board_rows(html)
+            if total and not got and not rows:
+                raise NtsError(ErrorCode.PARSE_ERROR, "시가표준액 게시판 목록을 읽지 못했습니다.")
+            rows.extend(got)
+            if not got or len(rows) >= total:
+                break
+        return rows
+
+    return await cache.wrap("olta:board:all", TTL.GUIDANCE, produce)
+
+
+async def get_standard_price(*, item_id: str, body_limit: int | None = None) -> dict[str, Any]:
+    if not item_id.isdigit():
+        raise NtsError(ErrorCode.INVALID_INPUT, f"item_id 형식이 아닙니다: {item_id}",
+                       hints=["search_tax_guidance(kind='local_standard_price') 결과의 itemId 입니다."])
+    article = parse_board_article(await olta_client.board_article_html(item_id, ttl=TTL.DETAIL))
+    if not article:
+        raise not_found(f"시가표준액 게시글 {item_id} 를 찾지 못했습니다.",
+                        ["search_tax_guidance(kind='local_standard_price') 결과의 itemId 인지 확인하세요."])
+    files = [
+        {"name": f["name"], "url": olta_client.board_file_url(f["fileId"], f["fileSn"])}
+        for f in article["files"]
+    ]
+    out = {
+        **_header("local_standard_price"),
+        "sourceUrl": olta_client.board_article_url(item_id),
+        "item": {"itemId": item_id, "title": article["title"], "postedDate": article["postedDate"]},
+        "text": truncate(str(article["text"]), body_limit or DETAIL_TEXT_LIMIT).text,
+        "attachments": files,
+        "textNote": "수치는 첨부 파일에 있습니다. 내용을 추측하지 말고 attachments 원문을 확인하세요." if files else None,
+    }
+    return {k: v for k, v in out.items() if v}
+
+
+#: 한 번에 전부 받아 이 서버에서 거르는 목록형 자료.
+_LISTS = {"summary_table": list_summary_tables, "local_standard_price": list_standard_prices}

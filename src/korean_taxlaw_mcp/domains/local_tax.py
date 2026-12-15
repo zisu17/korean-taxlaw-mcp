@@ -11,7 +11,12 @@ tribunal         조세심판원 심판결정례                 adjudication
 audit            감사원 심사결정례                    adjudication
 court            법원 판례                            court_case
 constitutional   헌법재판소 결정례                     court_case
+local_gov        자치단체 질의회신 (1987~2021.1.)      local_ruling
 ===============  ===================================  ==========================
+
+자치단체 질의회신은 다른 종류와 화면이 다르다(세목별검색). 2021년 1월 이후 새 글이
+없고 발신 자치단체 이름도 싣지 않는다. 그래서 ``type='all'`` 에는 넣지 않고 따로
+고를 때만 찾으며, 번호 대조에서는 유권해석 다음 순서로 본다.
 
 사이트의 문서번호 검색(``searchType=2``)은 일련번호 부분일치다. `924`를 넣으면
 `부동산세제과-924`뿐 아니라 `지방세운영-4924`, `지방세정팀-2924`도 함께 온다(실측).
@@ -45,10 +50,20 @@ _AUTHORITY: dict[str, AuthorityLevel] = {
     "audit": AuthorityLevel.ADJUDICATION,
     "court": AuthorityLevel.COURT_CASE,
     "constitutional": AuthorityLevel.COURT_CASE,
+    "local_gov": AuthorityLevel.LOCAL_RULING,
 }
 
 INTERPRETATION_KINDS = ("interpretation", "moleg")
 DECISION_KINDS = ("tribunal", "audit", "court", "constitutional")
+#: 번호 대조·원문 조회에서 해석례로 다루는 종류. 검색의 'all' 범위(INTERPRETATION_KINDS)는
+#: 바꾸지 않는다 — 기존 결과 집합이 달라지면 안 된다.
+LOOKUP_INTERPRETATION_KINDS = (*INTERPRETATION_KINDS, "local_gov")
+
+LOCAL_GOV_NOTE = (
+    "자치단체 질의회신 (지방자치단체 세무부서의 회신 — 행정안전부 유권해석보다 약하고 "
+    "다른 자치단체·법원을 구속하지 않음. 발신 자치단체명은 원천에 없음)"
+)
+LOCAL_GOV_COVERAGE = "원천 수록 범위 1987-02 ~ 2021-01. 이후 회신은 실려 있지 않습니다."
 
 def _site_date(value: str | None, *, default: str, field: str) -> str:
     """YYYY-MM-DD / YYYYMMDD → 사이트가 받는 YYYY.MM.DD."""
@@ -162,6 +177,13 @@ async def search_local_documents(
         )
     if not kinds:
         raise NtsError(ErrorCode.INVALID_INPUT, "조회할 지방세 자료 종류가 없습니다.")
+    if "local_gov" in kinds:
+        if len(tax_type_codes or []) > 1:
+            raise NtsError(
+                ErrorCode.INVALID_INPUT, "자치단체 질의회신은 세목을 하나만 지정할 수 있습니다."
+            )
+        # 원천이 일자순만 준다. 실제로 적용된 정렬을 응답에 싣는다.
+        sort = "latest"
 
     page = max(1, page)
     limit = min(50, max(1, limit))
@@ -263,7 +285,7 @@ async def get_local_document(
 
     out: dict[str, Any] = {
         "taxLevel": "local",
-        "domain": "interpretation" if kind in INTERPRETATION_KINDS else "decision",
+        "domain": "interpretation" if kind in LOOKUP_INTERPRETATION_KINDS else "decision",
         "kind": kind,
         "documentType": SOURCES[kind].label,
         "documentNumber": document_number,
@@ -278,7 +300,7 @@ async def get_local_document(
         "preamble": cut(parsed.get("unsectioned")),
         "relatedLaws": related_list,
         "authorityLevel": str(level),
-        "authorityNote": AUTHORITY_LABEL[level],
+        "authorityNote": LOCAL_GOV_NOTE if kind == "local_gov" else AUTHORITY_LABEL[level],
         "documentId": doc_id,
         "sourceUrl": url,
     }
@@ -304,6 +326,81 @@ def _has_citation_metadata(item: dict[str, Any], cited_date: str | None) -> bool
     return not cited_date or registered == cited_date
 
 
+#: relationshipNum 은 법원 판례 상세 조회의 필수 둘째 인수라 빼면 후속 조회가 막힌다.
+_SIMILAR_KEYS = (
+    "kind", "documentType", "documentNumber", "title",
+    "registrationDate", "documentId", "relationshipNum",
+)
+
+
+def _iso(dotted: str | None) -> str | None:
+    """문서번호에 붙은 날짜(2026.6.9.) → ISO. 없으면 None, 달력에 없으면 입력 오류."""
+    if not dotted:
+        return None
+    try:
+        return date(*map(int, dotted.strip(".").split("."))).isoformat()
+    except (ValueError, TypeError):
+        raise NtsError(ErrorCode.INVALID_INPUT, "문서번호에 포함된 날짜가 잘못되었습니다.")
+
+
+async def _matched(
+    kind: str, item: dict[str, Any], parsed: Any, *, metadata_only: bool, cited_date: str | None,
+    include_full_text: bool, body_limit: int | None,
+) -> dict[str, Any]:
+    """번호가 정확히 일치한 목록 행 → 조회 결과."""
+    # 인용 대조에서는 번호가 일치하고 출처와 일자까지 제공된 행만 바로 쓴다.
+    if metadata_only and not parsed.date and _has_citation_metadata(item, cited_date):
+        return {"found": True, "exactMatch": True, "kind": kind,
+                "document": item, "resolvedBy": "olta_list"}
+    document = await get_local_document(
+        kind, item["documentId"],
+        relationship_num=item.get("relationshipNum"),
+        fallback_document_number=item.get("documentNumber"),
+        include_full_text=include_full_text, body_limit=body_limit,
+    )
+    cited = _iso(parsed.date)
+    if cited and document.get("registrationDate") != cited:
+        document = {**document, "dateCheck": "mismatch", "citedDate": cited}
+    # 진단 메타데이터(triedQueries 등)는 NOT_FOUND 전용 — 성공에는 싣지 않는다.
+    return {"found": True, "exactMatch": True, "kind": kind, "document": document}
+
+
+async def _lookup_local_gov(
+    raw: str, parsed: Any, similar: dict[str, dict[str, Any]], tried: list[str], *,
+    metadata_only: bool, cited_date: str | None, include_full_text: bool, body_limit: int | None,
+) -> dict[str, Any] | None:
+    """자치단체 질의회신에서 번호를 찾는다. 없으면 None.
+
+    이 화면은 문서번호 검색 모드가 없고 번호 앞부분 일치로 찾는다(`세제과-844` →
+    `세제과-8440` 도 함께 온다). 날짜·'호' 를 뗀 번호를 한 번만 보내고 정확 일치만 인정한다.
+    """
+    query = f"{parsed.department}-{parsed.serial}" if parsed.structured else parsed.canonical
+    tried.append(f"local_gov:{query}")
+    # ponytail: 앞부분 일치가 30건을 넘는 짧은 번호는 뒤쪽 정확 일치를 놓친다.
+    # 그런 번호가 실제로 나오면 일자 범위로 좁혀 더 받게 한다.
+    result = await search_local_documents(kinds=["local_gov"], query=query, limit=30)
+    exact = [i for i in result["items"] if is_same_local_doc_number(i.get("documentNumber", ""), raw)]
+    for item in result["items"]:
+        if item not in exact and item.get("documentNumber"):
+            similar.setdefault(item["documentId"], item)
+    if len(exact) > 1:
+        # 부서명(세제과·세정과)이 자치단체마다 같아 번호가 겹칠 수 있다. 일자로만 좁힌다.
+        wanted = cited_date or _iso(parsed.date)
+        exact = [i for i in exact if wanted and i.get("registrationDate") == wanted] or exact
+    if len(exact) > 1:
+        return {
+            "found": False, "exactMatch": False, "ambiguous": True, "kind": "local_gov",
+            "normalizedDocumentNumber": parsed.canonical,
+            "candidates": [slim(i, _SIMILAR_KEYS) for i in exact],
+        }
+    if not exact:
+        return None
+    return await _matched(
+        "local_gov", exact[0], parsed, metadata_only=metadata_only, cited_date=cited_date,
+        include_full_text=include_full_text, body_limit=body_limit,
+    )
+
+
 async def lookup_local_by_document_number(
     raw: str,
     *,
@@ -320,7 +417,7 @@ async def lookup_local_by_document_number(
     반환값을 그대로 믿으면 다른 문서를 정답으로 내놓게 된다.
     """
     parsed = parse_local_doc_number(raw)
-    targets = kinds or [*INTERPRETATION_KINDS, *DECISION_KINDS]
+    targets = kinds or [*LOOKUP_INTERPRETATION_KINDS, *DECISION_KINDS]
     similar: dict[str, dict[str, Any]] = {}
     tried: list[str] = []
 
@@ -335,7 +432,25 @@ async def lookup_local_by_document_number(
     candidates.append((parsed.canonical, False))
     candidates = list(dict.fromkeys(candidates))
 
+    # 자치단체 회신 번호는 '부서명-일련' 꼴이다. 종류를 정하지 않은 조회에서 사건번호
+    # (조심·대법원·헌재)까지 그 화면에 물으면 원천 요청만 늘어난다.
+    skip_local_gov = not kinds and (case.structured or not re.match(r"[가-힣][^-]*-", parsed.canonical))
+    # '서울세제'·'서울세무' 는 서울시 회신에만 쓰는 부서명이다(실측 표본의 절반). 유권해석
+    # 화면 네 번을 헛돌지 않게 먼저 본다. '세정' 처럼 옛 내무부도 쓰던 이름(세정13407-118)은 순서를 바꾸지 않는다.
+    if not kinds and (parsed.department or "").startswith("서울"):
+        targets = ["local_gov", *(k for k in targets if k != "local_gov")]
+
     for kind in targets:
+        if kind == "local_gov":
+            if skip_local_gov:
+                continue
+            outcome = await _lookup_local_gov(
+                raw, parsed, similar, tried, metadata_only=metadata_only, cited_date=cited_date,
+                include_full_text=include_full_text, body_limit=body_limit,
+            )
+            if outcome:
+                return outcome
+            continue
         for candidate, doc_mode in candidates:
             tried.append(f"{kind}:{candidate}{'(문서번호)' if doc_mode else ''}")
             # 사이트는 10건/페이지 — 30을 요청하면 순차 3회 왕복이 된다.
@@ -348,39 +463,14 @@ async def lookup_local_by_document_number(
                     case.type in ("조심", "국심")
                     and is_same_local_doc_number(item.get("documentNumber", ""), candidate)
                 ):
-                    # 인용 대조에서는 번호가 일치하고 출처와 일자까지 제공된 행만 바로 쓴다.
-                    if metadata_only and not parsed.date and _has_citation_metadata(item, cited_date):
-                        return {"found": True, "exactMatch": True, "kind": kind,
-                                "document": item, "resolvedBy": "olta_list"}
-                    document = await get_local_document(
-                        kind, item["documentId"],
-                        relationship_num=item.get("relationshipNum"),
-                        fallback_document_number=item.get("documentNumber"),
+                    return await _matched(
+                        kind, item, parsed, metadata_only=metadata_only, cited_date=cited_date,
                         include_full_text=include_full_text, body_limit=body_limit,
                     )
-                    if parsed.date:
-                        try:
-                            cited = date(*map(int, parsed.date.strip(".").split("."))).isoformat()
-                        except (ValueError, TypeError):
-                            raise NtsError(ErrorCode.INVALID_INPUT, "문서번호에 포함된 날짜가 잘못되었습니다.")
-                        if document.get("registrationDate") != cited:
-                            document = {**document, "dateCheck": "mismatch", "citedDate": cited}
-                    # 진단 메타데이터(triedQueries 등)는 NOT_FOUND 전용 — 성공에는 싣지 않는다.
-                    return {
-                        "found": True,
-                        "exactMatch": True,
-                        "kind": kind,
-                        "document": document,
-                    }
                 if item.get("documentNumber"):
                     similar.setdefault(item["documentId"], item)
 
-    # relationshipNum 은 법원 판례 상세 조회의 필수 둘째 인수라 빼면 후속 조회가 막힌다.
-    keep = (
-        "kind", "documentType", "documentNumber", "title",
-        "registrationDate", "documentId", "relationshipNum",
-    )
-    similar_documents = [slim(s, keep) for s in list(similar.values())[:similar_limit]]
+    similar_documents = [slim(s, _SIMILAR_KEYS) for s in list(similar.values())[:similar_limit]]
     out: dict[str, Any] = {
         "found": False,
         "exactMatch": False,

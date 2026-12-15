@@ -37,14 +37,14 @@ def strip_highlight(value: object) -> str:
     return _HIGHLIGHT.sub("", str(value))
 
 
-def html_to_text(source: str | None) -> str:
-    """HTML → 줄 단위 텍스트. 표 셀은 공백으로, 블록 경계는 개행으로 접는다."""
+def html_to_text(source: str | None, cell_sep: str = " ") -> str:
+    """HTML → 줄 단위 텍스트. 표 셀은 ``cell_sep`` 으로, 블록 경계는 개행으로 접는다."""
     if not source:
         return ""
     s = strip_highlight(source)
     s = _COMMENT.sub("", s)
     s = _SCRIPT_STYLE.sub("", s)
-    s = _CELL_END.sub(" ", s)
+    s = _CELL_END.sub(cell_sep, s)
     s = _BLOCK_END.sub("\n", s)
     s = _BR.sub("\n", s)
     s = _TAG.sub("", s)

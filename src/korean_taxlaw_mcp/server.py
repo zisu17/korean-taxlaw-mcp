@@ -36,6 +36,9 @@ from .domains.forms import search_forms
 from .domains.guidance import (
     get_basic_rulings,
     get_execution_standards,
+    get_notice,
+    get_standard_price,
+    get_summary_table,
     normalize_item_number,
     printed_alias,
     search_guidance,
@@ -43,6 +46,7 @@ from .domains.guidance import (
 from .domains.local_tax import (
     DECISION_KINDS as LOCAL_DECISION_KINDS,
     INTERPRETATION_KINDS as LOCAL_INTERPRETATION_KINDS,
+    LOCAL_GOV_COVERAGE,
     get_local_document,
     lookup_local_by_document_number,
     resolve_tax_codes as resolve_local_tax_codes,
@@ -62,7 +66,7 @@ from .domains.special import attachment_status as resolve_attachment_status
 from .errors import ErrorCode, NtsError, not_found
 from .html_text import truncate
 from .research import tax_research as run_tax_research
-from .routing import route_query
+from .routing import local_tax_hint, route_query
 
 mcp = FastMCP(
     name=SERVER_NAME,
@@ -72,7 +76,7 @@ mcp = FastMCP(
         "번호는 lookup, 여러 인용은 verify_tax_citations, 키워드는 search, 복수 근거 조사는 tax_research. "
         "목록은 지원 시 brief=true, 상세는 ID로 조회하세요. 국세 해석례는 maintenance를 확인하세요. deleted는 삭제, "
         "not_listed는 유효성 보증이 아닙니다. 문서 미조회와 원천 장애를 구분하고 원문을 추측하지 마세요. "
-        "법령 본문·부칙·시행일은 korean-law-mcp, 미수록 결정은 alternateSource를 따르세요."
+        "법령 본문·부칙·시행일과 행정규칙(지방세 운영예규 등) 본문은 korean-law-mcp, 미수록 결정은 alternateSource를 따르세요."
     ),
 )
 
@@ -727,6 +731,9 @@ async def get_tax_document(
 # 5~6. 행정 해석기준
 # ─────────────────────────────────────────────────────────────────────────────
 
+#: 법령명으로 책을 고르고 그 안에서 조항을 찾는 종류. 나머지는 item_id 로 1건을 연다.
+_ITEM_KINDS = ("basic_ruling", "execution_standard")
+
 _AUTHORITY_WARNING = (
     "법규가 아닌 집행기준입니다. 근거 조문을 확인하세요."
 )
@@ -734,11 +741,12 @@ _AUTHORITY_WARNING = (
 
 @mcp.tool(
     name="search_tax_guidance",
-    description="국세청 기본통칙·집행기준은 law_name 필수. 조문·키워드로 찾는다. 집행기준은 목차만 제공한다. 고시·훈령은 query로 검색한다. 법규가 아니다.",
+    description="국세청 기본통칙·집행기준은 law_name 필수. 조문·키워드로 찾는다. 집행기준은 목차만 제공한다. 고시·훈령·요약표(이자율·세율)·지방세 시가표준액은 query로 찾는다. 법규가 아니다.",
 )
 @_envelope_errors
 async def search_tax_guidance(
-    kind: Literal["basic_ruling", "execution_standard", "notice", "directive"],
+    kind: Literal["basic_ruling", "execution_standard", "notice", "directive",
+                  "summary_table", "local_standard_price"],
     law_name: Annotated[str | None, Field(description="기본통칙·집행기준에는 필수")] = None,
     revision_year: Annotated[str | None, Field(pattern=r"^\d{4}$", description="개정연도. 생략하면 최신본")] = None,
     query: Annotated[str | None, Field(description="키워드 AND 또는 번호(94-0-2)")] = None,
@@ -747,7 +755,7 @@ async def search_tax_guidance(
     limit: Annotated[int, Field(ge=1, le=300, description="페이지당 조항 수")] = DEFAULT_GUIDANCE_LIMIT,
     brief: _Brief = False,
 ) -> str:
-    if article and kind in ("notice", "directive"):
+    if article and kind not in _ITEM_KINDS:
         raise NtsError(ErrorCode.INVALID_INPUT, "article 은 기본통칙·집행기준에만 쓸 수 있습니다.")
     result = await search_guidance(
         kind=kind, law_name=law_name, revision_year=revision_year,
@@ -774,20 +782,45 @@ def _public_pdf(pdf: dict[str, Any]) -> dict[str, Any]:
 
 @mcp.tool(
     name="get_tax_guidance",
-    description="기본통칙·집행기준 한 조항을 번호, item_id 또는 제목으로 조회한다. 집행기준은 PDF 발췌이며 표·산식은 원문 쪽을 확인한다.",
+    description="기본통칙·집행기준 한 조항을 번호, item_id 또는 제목으로 조회한다. 집행기준은 PDF 발췌이며 표·산식은 원문 쪽을 확인한다. 고시·훈령은 발령 연혁과 본문, 요약표·시가표준액은 본문과 첨부 주소를 준다.",
 )
 @_envelope_errors
 async def get_tax_guidance(
-    kind: Annotated[Literal["basic_ruling", "execution_standard"], Field(description="기준 종류")],
-    law_name: Annotated[str, Field(description="대상 법령명")],
-    revision_year: Annotated[str | None, Field(pattern=r"^\d{4}$")] = None,
-    item_id: Annotated[str | None, Field(description="조항 식별자(search 결과의 itemId)")] = None,
-    title: Annotated[str | None, Field(description="조항명 일부. item_id·number 를 모를 때 사용")] = None,
-    number: Annotated[str | None, Field(description="조항번호(예: '94-0-2', '94-0…2', '21-0-2')")] = None,
+    kind: Annotated[
+        Literal["basic_ruling", "execution_standard", "notice", "directive",
+                "summary_table", "local_standard_price"],
+        Field(description="기준 종류"),
+    ],
+    law_name: Annotated[str | None, Field(description="통칙·집행기준의 대상 법령명")] = None,
+    revision_year: Annotated[
+        str | None,
+        Field(pattern=r"^\d{4}(-\d{2}-\d{2})?$", description="개정연도. 고시·훈령은 그 해 또는 날짜(YYYY-MM-DD)까지의 최신 발령본"),
+    ] = None,
+    item_id: Annotated[str | None, Field(description="search 결과의 itemId·noticeId")] = None,
+    title: Annotated[str | None, Field(description="조항명·요약표명 일부")] = None,
+    number: Annotated[str | None, Field(description="조항번호(예: '94-0-2', 훈령은 '제12조')")] = None,
     body_limit: Annotated[int | None, Field(ge=500, le=200_000, description="절별 글자 한도")] = None,
 ) -> str:
     if not (item_id or title or number):
         raise NtsError(ErrorCode.INVALID_INPUT, "item_id, number, title 중 하나는 필요합니다.")
+    if kind == "summary_table":
+        return _ok(await get_summary_table(item_id=item_id, title=title, body_limit=body_limit))
+    if kind not in _ITEM_KINDS:
+        if not item_id:
+            raise NtsError(
+                ErrorCode.INVALID_INPUT, "item_id 가 필요합니다.",
+                hints=[f"search_tax_guidance(kind='{kind}') 결과의 식별자를 넘기세요."],
+            )
+        if kind == "local_standard_price":
+            return _ok(await get_standard_price(item_id=item_id, body_limit=body_limit))
+        return _ok(await get_notice(
+            kind=kind, notice_id=item_id, as_of=revision_year,
+            number=number, title=title, body_limit=body_limit,
+        ))
+    if not law_name:
+        raise NtsError(ErrorCode.INVALID_INPUT, "기본통칙·집행기준 조회에는 law_name 이 필요합니다.")
+    if revision_year and len(revision_year) != 4:
+        raise NtsError(ErrorCode.INVALID_INPUT, "기본통칙·집행기준의 revision_year 는 연도(YYYY)입니다.")
 
     # 조항 1건을 고르는 호출이므로 전체 목록을 받는다. 여기서 앞부분만 받으면
     # 뒤쪽 조항(법인세법 기본통칙 301번째 이후 등)은 존재해도 '없음'이 된다.
@@ -1089,7 +1122,7 @@ async def search_taxlaw(
         payload["taxTypeFilterApplied"] = codes
     if errors:
         payload["partialErrors"] = errors
-    return _ok(payload)
+    return _ok({**payload, **local_tax_hint(query)})
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1122,7 +1155,7 @@ async def tax_research(
         question=question, tax_type=tax_type, law=law, article=article, keywords=keywords,
         limit_per_layer=limit_per_layer, include_guidance=include_guidance, relax=relax, sources=sources,
     )
-    return _ok(outcome)
+    return _ok({**outcome, **local_tax_hint(f"{question} {tax_type or ''}")})
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1156,15 +1189,15 @@ async def verify_tax_citations(
 
 @mcp.tool(
     name="search_local_tax_interpretations",
-    description="지방세 행정안전부·법제처 유권해석 후보를 검색한다. 원문은 kind와 documentId로 lookup_local_tax_document에서 조회한다.",
+    description="지방세 행정안전부·법제처 유권해석 후보를 검색한다. 자치단체 질의회신은 type=local_gov로 따로 찾는다. 원문은 kind와 documentId로 lookup_local_tax_document에서 조회한다.",
 )
 @_envelope_errors
 async def search_local_tax_interpretations(
     query: Annotated[str | None, Field(description="& AND, | OR, ! 제외, [구문]")] = None,
     document_number: Annotated[str | None, Field(description="정확 조회")] = None,
     type: Annotated[
-        Literal["all", "mois", "moleg"],
-        Field(description="mois 행안부, moleg 법제처"),
+        Literal["all", "mois", "moleg", "local_gov"],
+        Field(description="mois 행안부, moleg 법제처, local_gov 자치단체 회신(all 제외, 최신순·세목 1개)"),
     ] = "all",
     tax_type: Annotated[str | list[str] | None, Field(description="지방세 세목명·코드")] = None,
     date_from: Annotated[str | None, Field(description="등록일 시작 (YYYY-MM-DD)")] = None,
@@ -1179,7 +1212,7 @@ async def search_local_tax_interpretations(
     kinds = (
         list(LOCAL_INTERPRETATION_KINDS)
         if type == "all"
-        else (["interpretation"] if type == "mois" else ["moleg"])
+        else [{"mois": "interpretation"}.get(type, type)]
     )
     codes, unresolved = resolve_local_tax_codes(tax_type)
     if not query and not codes and not date_from and not date_to:
@@ -1204,6 +1237,8 @@ async def search_local_tax_interpretations(
             ],
         )
     payload: dict[str, Any] = {"taxLevel": "local", "domain": "interpretation", **result}
+    if type == "local_gov":
+        payload["coverageNote"] = LOCAL_GOV_COVERAGE
     if unresolved:
         payload["unresolvedTaxTypes"] = unresolved
     return _ok(payload)
@@ -1267,7 +1302,7 @@ async def lookup_local_tax_document(
     document_id: Annotated[str | None, Field(description="검색 결과의 documentId")] = None,
     relationship_num: Annotated[str | None, Field(description="법원 판례의 relationshipNum")] = None,
     kind: Annotated[
-        Literal["interpretation", "moleg", "tribunal", "audit", "court", "constitutional"] | None,
+        Literal["interpretation", "moleg", "tribunal", "audit", "court", "constitutional", "local_gov"] | None,
         Field(description="ID 조회 시 필수"),
     ] = None,
     include_full_text: Annotated[bool, Field(description="절 미분리 시 전문 포함")] = True,
@@ -1305,6 +1340,16 @@ async def lookup_local_tax_document(
         if detail == "compact":
             outcome = {**outcome, "document": _compact_document(outcome["document"])}
         return _ok(outcome)
+    if outcome.get("ambiguous"):
+        raise NtsError(
+            ErrorCode.AMBIGUOUS_DOCUMENT_NUMBER,
+            f"문서번호 '{document_number}' 와 정확히 일치하는 자치단체 질의회신이 여러 건입니다.",
+            hints=[
+                "문서번호에 시행일을 붙여 다시 조회하세요(예: 세제과-844(2021.1.18.)).",
+                "후보의 kind 와 documentId 로 원문을 직접 지정할 수 있습니다.",
+            ],
+            detail={k: outcome[k] for k in ("normalizedDocumentNumber", "exactMatch", "candidates")},
+        )
 
     raise NtsError(
         ErrorCode.NOT_FOUND,

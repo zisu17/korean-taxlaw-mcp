@@ -324,12 +324,12 @@ async def _close_olta():
     await close_olta()
 
 
-LOCAL_KINDS = ["interpretation", "moleg", "tribunal", "audit", "court", "constitutional"]
+LOCAL_KINDS = ["interpretation", "moleg", "local_gov", "tribunal", "audit", "court", "constitutional"]
 
 
 @pytest.mark.parametrize("kind", LOCAL_KINDS)
 async def test_local_every_source_is_reachable(kind: str) -> None:
-    """6종 전부 검색이 되고 행이 파싱돼야 한다.
+    """7종 전부 검색이 되고 행이 파싱돼야 한다.
 
     menuNo 누락 시 법원 판례가 500 을 내는 등 종류별 함정이 있어 전부 확인한다.
     """
@@ -756,3 +756,22 @@ async def test_local_latest_sort_live() -> None:
     assert by_date["total"] == by_rank["total"]
     assert (by_rank["sort"], by_date["sort"]) == ("relevance", "latest")
     assert dates != [item["registrationDate"] for item in by_rank["items"]]
+
+
+# ─── 자치단체 회신·요약표·고시 연혁·시가표준액 ────────────────────────────────
+
+async def test_added_sources_live() -> None:
+    """원천 화면 구조가 바뀌면 여기서 먼저 깨진다."""
+    label, data = await call("lookup_local_tax_document", {"document_number": "서울세제-4822", "detail": "compact"})
+    assert label == "OK" and data["document"]["registrationDate"] == "2020-03-25", data
+
+    label, data = await call("get_tax_guidance", {"kind": "summary_table", "title": "당좌대출"})
+    assert label == "OK" and "연4.6%" in data["text"] and data["lastModified"], data
+
+    label, found = await call("search_tax_guidance", {"kind": "notice", "query": "현금영수증가맹점"})
+    assert label == "OK", found
+    label, data = await call("get_tax_guidance", {"kind": "notice", "item_id": found["items"][0]["noticeId"]})
+    assert label == "OK" and len(data["history"]) >= 9 and data["attachment"]["url"], data
+
+    label, data = await call("search_tax_guidance", {"kind": "local_standard_price", "limit": 100})
+    assert label == "OK" and data["total"] >= 50 and len(data["items"]) == data["total"], data

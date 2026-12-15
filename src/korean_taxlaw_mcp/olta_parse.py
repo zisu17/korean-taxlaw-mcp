@@ -35,7 +35,7 @@ _TOTAL = re.compile(r"검색총건수[\s\S]{0,200}?([\d,]+)\s*(?:</[^>]*>)?\s*�
 #: 머리 `<p>` 는 반드시 `<span class="part">` 로 시작해야 한다. 이 앵커가 없으면
 #: 페이지 상단 알림 스크립트 안의 `<li><p>` 템플릿 문자열까지 행으로 잡힌다(실측).
 _ROW_BLOCK = re.compile(
-    r"<li>\s*(<p><span class=\"part\">.*?</p>)\s*"
+    r"<li>\s*(<p>\s*<span class=\"part\">.*?</p>)\s*"
     r"<p class=\"tt\">(.*?)</p>\s*"
     r"<p class=\"txt\">(.*?)</p>",
     re.S,
@@ -52,6 +52,9 @@ _LABEL = re.compile(r'<span class="label">(.*?)</span>', re.S)
 #: 실제 함수: authoritativePopUp / legalPopUp / screenPopUp / evaluationPopUp
 #: / constitutionPopUp / decisionDtlpopUp
 _POPUP = re.compile(r"javascript:(\w*[Pp]op[Uu]p)\(\s*(\d+)\s*(?:,\s*(\d+))?[^)]*\)")
+
+#: 자치단체 질의회신 행. `openPop('80000', '60087319','', '60087319')` — 둘째 인수가 num 이다.
+_OPEN_POP = re.compile(r"javascript:openPop\(\s*'\d+'\s*,\s*'(\d+)'")
 
 #: 머리글에서 등록일을 뗀다. "부동산세제과-1794(2026.6.9.)호 (2026.06.09)"
 _META = re.compile(r"^(.*?)\s*\((\d{4})\.(\d{2})\.(\d{2})\)\s*$")
@@ -76,10 +79,13 @@ def parse_rows(html: str) -> list[dict[str, str]]:
         head, title_html, gist_html = block.group(1), block.group(2), block.group(3)
 
         popup = _POPUP.search(title_html) or _POPUP.search(gist_html)
-        if not popup:
+        local_gov = None if popup else _OPEN_POP.search(title_html)
+        if not (popup or local_gov):
             continue
 
-        part = _PART.search(head)
+        parts = _PART.findall(head)
+        # 자치단체 행은 첫 칸이 구분('자치')이고 세목은 둘째 칸이다(세목을 걸었을 때만 채워진다).
+        part_text = (parts[1] if len(parts) > 1 else "") if local_gov else (parts[0] if parts else "")
         label = _LABEL.search(head)
 
         # 머리 `<p>` 에서 span 들을 지우면 남는 것이 문서번호 + 등록일이다
@@ -93,15 +99,15 @@ def parse_rows(html: str) -> list[dict[str, str]]:
             registered = f"{meta_match.group(2)}-{meta_match.group(3)}-{meta_match.group(4)}"
 
         row: dict[str, str] = {
-            "num": popup.group(2),
+            "num": popup.group(2) if popup else local_gov.group(1),
             "documentNumber": document_number,
             "title": _clean(title_html),
         }
-        if popup.group(3):
+        if popup and popup.group(3):
             # 법원 판례의 둘째 인수. 상세 조회에 relationshipNum 으로 함께 보낸다.
             row["relationshipNum"] = popup.group(3)
-        if part and _clean(part.group(1)):
-            row["taxType"] = _clean(part.group(1))
+        if _clean(part_text):
+            row["taxType"] = _clean(part_text)
         if label and _clean(label.group(1)):
             row["decisionResult"] = _clean(label.group(1))
         if registered:
@@ -234,3 +240,42 @@ def _tighten_articles(text: str) -> str:
     # 쉼표·마침표 앞 공백
     text = _PUNCT_SPACE.sub(r"\1", text)
     return text
+
+
+# ─── 시가표준액 게시판 ───────────────────────────────────────────────────────
+
+_BOARD_ROW = re.compile(
+    r'<a href="/cop/bbs/selectBoardArticle\.do\?nttId=(\d+)[^"]*">(.*?)</a>\s*</td>'
+    r"\s*<td>\s*(\d{4}-\d{2}-\d{2})",
+    re.S,
+)
+_BOARD_TITLE = re.compile(r'<p class="view_tt">(.*?)</p>', re.S)
+_BOARD_DATE = re.compile(r"<dt>작성일</dt>\s*<dd>\s*(\d{4}-\d{2}-\d{2})")
+_BOARD_FILE = re.compile(r"fn_egov_downFile\('([^']+)'\s*,\s*'(\d+)'\)\"[^>]*>(.*?)</a>", re.S)
+_BOARD_BODY = re.compile(r'<div class="view_cont"[^>]*>(.*?)(?:<div class="prev_next">|\Z)', re.S)
+
+
+def parse_board_rows(html: str) -> list[dict[str, str]]:
+    """게시판 목록 → 글 번호·제목·작성일."""
+    return [
+        {"itemId": ntt_id, "title": _clean(title), "postedDate": posted}
+        for ntt_id, title, posted in _BOARD_ROW.findall(html)
+    ]
+
+
+def parse_board_article(html: str) -> dict[str, object]:
+    """게시글 → 제목·작성일·본문·첨부(파일 식별자와 이름). 제목이 없으면 빈 dict."""
+    title = _BOARD_TITLE.search(html)
+    if not title or not _clean(title.group(1)):
+        return {}
+    posted = _BOARD_DATE.search(html)
+    body = _BOARD_BODY.search(html)
+    return {
+        "title": _clean(title.group(1)),
+        "postedDate": posted.group(1) if posted else None,
+        "text": html_to_text(body.group(1)) if body else "",
+        "files": [
+            {"fileId": file_id, "fileSn": file_sn, "name": _clean(name)}
+            for file_id, file_sn, name in _BOARD_FILE.findall(html)
+        ],
+    }

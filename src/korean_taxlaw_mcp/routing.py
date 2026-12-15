@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .codes import TAX_TYPE_ALIAS
+from .codes import LOCAL_TAX_TYPE_ALIAS, TAX_TYPE_ALIAS
 from .doc_number import looks_like_document_number, parse_doc_number
 
 _DECISION_CLASSES = {"05", "06", "07", "08", "09", "10"}
@@ -175,3 +175,26 @@ def route_query(query: str | None) -> RouteHint:
         document_number=document_number,
         tax_type_codes=tax_codes,
     )
+
+
+#: 지방세 본세목 이름(코드 30000 미만). 농어촌특별세·종합부동산세처럼 지방세 시스템이
+#: '기타'로 함께 싣는 국세는 뺀다.
+_LOCAL_TAX_NAMES = [
+    name for name, code in LOCAL_TAX_TYPE_ALIAS.items() if code < "30000" and name.endswith("세")
+]
+
+
+def local_tax_hint(text: str) -> dict[str, object]:
+    """국세 도구에 지방세 세목이 들어왔을 때 붙이는 안내. 없으면 빈 dict.
+
+    국세청과 지방세 시스템은 수록 문서가 겹치지 않는다(사건번호 29건 교차 대조 0건).
+    그래서 양쪽을 함께 찾아 중복을 걷어내지 않고, 지방세 도구가 따로 있다는 사실만 알린다.
+    """
+    names = [name for name in _LOCAL_TAX_NAMES if name in text]
+    if not names:
+        return {}
+    return {"localTax": {
+        "taxTypes": names,
+        "note": "이 결과는 국세청 자료뿐입니다. 지방세 해석·결정은 아래 도구로 따로 찾으세요.",
+        "tools": ["search_local_tax_interpretations", "search_local_tax_decisions"],
+    }}

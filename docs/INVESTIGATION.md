@@ -506,6 +506,32 @@ HWP 5.0(`d0cf11e0a1b11ae1`), 1995 감심은 HWP 3.0(`HWP Docu`). HWP 파서 없�
 법령 개정으로 효력을 잃었지만 정비되지 않은 예규는 나타나지 않는다. 응답의
 `not_listed` 는 그 뜻을 문장으로 함께 싣는다.
 
+## 12. 고시·훈령 발령 연혁과 세목별 요약표 — 2026-12-15 실측
+
+```
+ASISTA011PR03 {"ntarBscId":…, "ntarClCd":"01"|"03"}   → 발령 연혁 (ntarHsryInqrCtlDVOList)
+ASISTA011PR02 {"ntarBscId":…, "ntarBrkdId":…}         → 그 발령본의 본문 (mndtAmstRuleDetailDVOList)
+GET /bg/USEBGG001M.do                                 → 요약표 묶음 11개와 표 39종의 코드
+GET /html/U_<코드>.html                               → 표 본문 (정적 HTML)
+```
+
+- 연혁 행은 `ntarBrkdId`(발령본 식별자), `ntarPmgNo`(발령번호), `ntarPmgDt`(발령일),
+  `ntarEnfrDt`(시행일)를 준다. 시행일이 빈 발령본이 있다. 정렬은 보장되지 않아 발령일로 다시 정렬한다.
+- 본문 행은 조문 단위(`ntarTextNm` 조문 제목, `ntarTextCntn` 글)이고 첨부는 `fleId`·`fleSn` 로 온다.
+  담당 부서 연락처(`ntstJrsdDnoCnoCntn`)가 함께 오지만 응답에 싣지 않는다.
+- **고시는 본문이 첨부 고시문에만 있는 경우가 많다.** 표본 14건 모두 첨부가 있었고 본문 글이
+  200자를 넘는 것은 4건이었다. 본문이 비면 첨부 주소와 안내문만 준다.
+- **훈령은 길다.** 법인세 사무처리규정은 조문 조각 249개, 약 7만 자다. 한도를 넘으면 조문 목차만
+  주고 조문 번호나 제목으로 다시 고르게 한다.
+- 목록은 고시 207건, 훈령 147건이다.
+- 요약표 코드는 화면 스크립트의 `<option value="NN00">`(묶음)과 `.val('NNNN').text('…')`(표)에서 읽는다.
+  묶음별 표 수는 고시이자율 10, 공통 5, 국제조세 1, 법인세 2, 부가가치세 2, 종합소득세 2,
+  양도소득세 3, 상속증여세 4, 원천세 2, 지방세 7, 기타 1 이다.
+- 표 화면은 칸마다 줄을 바꿔 적는다. 한 행을 한 줄로 모으지 않으면 칸 구분이 사라진다.
+  `<caption>` 과 "테이블을 가로로 스크롤 해주세요." 문구는 본문이 아니라서 뺀다.
+- 표 화면의 응답 머리말 `Last-Modified` 가 갱신일이다(예: 당좌대출 이자율 2026-04-02).
+  표 크기는 500자에서 47,000자까지 다양하다.
+
 ---
 
 # 지방세 법령정보시스템 조사 결과
@@ -549,6 +575,7 @@ searchField=ALL, range=ALL, detailSearchIsOnOff=on
 |---|---|---|---|---|---|
 | `interpretation` | 행정안전부 유권해석 | `authoritative` | `/explainInfo/authoInterpretationList.do` | `/explainInfo/authoInterpretationDetail.do?num=` | 2,203 |
 | `moleg` | 법제처 유권해석 | `legal` | `/explainInfo/lawInterpretationList.do` | `/explainInfo/lawInterpretationDetail.do?num=` | 340 |
+| `local_gov` | 자치단체 질의회신 | (`lawItem=80000`) | `/itemInfo/taxItemInfoList.do` | `/explainInfo/authoInterpretationLocalDetail.do?num=` | 1,926 (§9) |
 | `tribunal` | 조세심판원 심판결정례 | `screen` | `/explainInfo/judgeDecisionList.do` | `/explainInfo/judgeDecisionDetail.do?num=` | 18,867 |
 | `audit` | 감사원 심사결정례 | `evaluation` | `/explainInfo/dlbDcnList.do` | `/explainInfo/dlbDcnDetail.do?num=` | 1,348 |
 | `court` | 법원 판례 | `sentencing_supreme` | `/explainInfo/decisionList.do` | `/explainInfo/detailView/decisionDtlView.do?num=&relationshipNum=&srchWrd=` | 3,098 |
@@ -563,9 +590,13 @@ searchField=ALL, range=ALL, detailSearchIsOnOff=on
 |---|---|---|
 | 지방세 관계 법령 | `/ordinance/importantList.do` | 법제처가 원본 → korean-law-mcp 중복 |
 | 지방자치단체 조례 | `/ordinance/rulesListAPI.do` | 법제처 자치법규가 원본 → 중복 |
-| 지방세관계법 운영예규 | `/ordinance/basicGeneralPrincipleList.do` | 국세 기본통칙 대응물. 진입 파라미터 미확정 |
-| 시가표준액 | `/cop/bbs/selectBoardList.do?bbsId=…214` | 게시판 첨부 파일 형태 |
-| 전자도서관·세목별 요약 | `/ebook/catalist.do`, `/itemInfo/taxItemInfoList.do` | 법적 근거 아닌 안내자료 |
+| 지방세관계법 운영예규 | `/ordinance/basicGeneralPrincipleView.do` | 수록본이 구판이다. 법제처 행정규칙이 원본 → 중복(§10) |
+| 참고자료·입법예고·별표서식 게시판 | `/cop/bbs/selectBoardList.do?bbsId=…261` 등 | 연구 보고서이거나 법제처가 원본(§10) |
+| 전자도서관 | `/ebook/catalist.do` | 법적 근거 아닌 안내자료 |
+
+시가표준액 게시판은 2026-12-15 에 목록과 첨부 주소만 지원하도록 바꿨다(§10).
+`/itemInfo/taxItemInfoList.do` 는 처음 조사 때 세목별 요약으로 잘못 분류했다. 실제로는 자치단체
+질의회신 목록이다(§9).
 
 ## 3. 세목 코드 (22개)
 
@@ -674,3 +705,78 @@ searchField=ALL, range=ALL, detailSearchIsOnOff=on
 부서명을 함께 넣으면 0건이 온다. 그래서 조회는 일련번호로 하고, **반환된 문서번호가
 입력과 정확히 같을 때만** exact 로 인정한다. 부서명 접미(`과`/`팀`)는 표기가 흔들려
 비교에서 떼어낸다.
+
+## 9. 자치단체 질의회신 — 2026-12-15 실측
+
+다른 자료와 달리 **GET** 이고 파라미터 이름도 다르다.
+
+```
+GET /itemInfo/taxItemInfoList.do
+menuNo=10010000, upperMenuId=10000000
+lawItem=80000            ← 자치단체 질의회신
+pageIndex                ← 쪽 번호(1부터). 한 쪽 10건 고정. pageUnit 을 바꿔도 10건
+taxNo                    ← 세목 코드 하나
+srchWrd                  ← 검색어
+sdate / edate            ← YYYYMMDD
+taxItemInfoAlign=0
+```
+
+| 확인한 것 | 결과 |
+|---|---|
+| 전체 건수 | 3,666건 |
+| 수록 기간 | 1987-02-18 ~ 2021-01-28. 그 뒤 글이 없다 |
+| 정렬 | 최신순뿐이다. 정확도순 선택값이 없다 |
+| 세목 | 한 번에 하나만 받는다(취득세 1,926건) |
+| 번호 검색 | `srchWrd` 에 번호를 넣으면 **앞부분 일치**다. `세제과-844` → `세제과-844`, `세제과-8440` |
+| 부서 표기 | `서울세제`(표본 103건 중 52), `세제과`(19), `세정`(19), `세정과`(10), `서울세무`(3). 옛 표기 `세정13407-433` |
+| 같은 번호 | 자치단체 이름이 번호에 없어 서로 다른 자치단체의 회신이 같은 번호를 가질 수 있다 |
+| 상세 화면 | 머리말에 세목이 있다. 발신 자치단체 이름은 없다 |
+
+그래서 번호 조회는 `부서-일련번호`로 검색한 뒤 반환된 번호가 입력과 정확히 같은 것만 인정한다.
+정확히 같은 것이 여럿이면 시행일로 좁히고, 그래도 남으면 하나를 고르지 않고 후보를 돌려준다.
+`서울세제`·`서울세무`는 서울시 회신에만 쓰는 이름이라 이 화면부터 본다(원천 요청 2회).
+`세정`처럼 옛 내무부·행정자치부도 쓰던 이름(`세정13407-118`)은 유권해석 화면을 먼저 본다.
+
+검색 다섯 조건(검색어, 세목, 세목과 검색어, 기간, 검색어와 시작일)의 전체 건수와 첫 문서 ID 가
+사이트 화면과 일치했다(86·299·404·16·29건).
+
+## 10. 게시판과 운영예규 — 2026-12-15 실측
+
+```
+GET /cop/bbs/selectBoardList.do?bbsId=<게시판>&pageIndex=<쪽>&pageUnit=30
+GET /cop/bbs/selectBoardArticle.do?bbsId=<게시판>&nttId=<글>
+GET /cmm/fms/FileDown.do?atchFileId=FILE_…&fileSn=<순번>     ← 글의 fn_egov_downFile('FILE_…','n')
+```
+
+| 게시판 | bbsId | 글 수 | 내용 | 판단 |
+|---|---|---|---|---|
+| 시가표준액 | `BBSMSTR_000000000214` | 50 (2007~2026) | 한 줄 안내문 + 조정기준·일람표·업무요령 첨부(zip·pdf·hwp) | 목록과 첨부 주소만 지원 |
+| 참고자료 | `…261` | 73 | 한국지방세연구원 이슈페이퍼 PDF | 미지원. 해석·결정의 근거가 아니다 |
+| 훈령예규고시 | `…171` | 110 (마지막 글 2025-05-28) | 행정안전부 훈령·예규·고시 | 미지원. 법제처 행정규칙이 원본 |
+| 입법예고 | `…242` | 260 | 시행령·시행규칙 개정안 | 미지원. 법제처 입법예고가 원본 |
+| 별표서식 | `…241` | 811 | 시행규칙 별지서식 | 미지원. 법제처 별표서식이 원본 |
+
+시가표준액 게시판은 글이 50건뿐이라 두 쪽을 모두 받아 하루 동안 캐시하고 제목으로 거른다.
+전체 건수는 있는데 행을 하나도 읽지 못하면 화면 구조가 바뀐 것으로 보고 `PARSE_ERROR` 를 낸다.
+첨부 주소는 실제로 열리는지 머리말 요청으로 확인했다(2026년 건축물 시가표준액 일람표 zip 11.9MB).
+
+**운영예규**(`/ordinance/basicGeneralPrincipleView.do`)는 4개 화면에 671항이 있다
+(지방세기본법 289, 지방세징수법 235, 지방세법 121, 지방세특례제한법 26). 개정일 표시가 없고
+2021년 이전 용어(주민세 균등분, 자동차등록세율)가 남아 있다. 법제처의 「지방세관계법 운영 예규」
+(행정안전부예규 제249호, 2023.7.1. 시행)는 530항(156·241·112·21)이다. 양쪽에 다 있는 항목 5건은
+문장이 같았다. 구판을 현행처럼 내놓게 되므로 싣지 않는다([역할 분담](OVERLAP.md) §7).
+
+## 11. 국세청과 겹치는 문서가 있는가 — 2026-12-15 실측
+
+두 원천을 합쳐 찾을 때 같은 문서를 지워야 하는지 확인했다.
+
+| 방향 | 표본 | 상대편에서 찾은 수 |
+|---|---|---|
+| OLTA 결정례 번호 → 국세청 | 13 | 0 |
+| 국세청 문서번호 → OLTA | 16 | 0 |
+
+29건 모두 상대편에 없었다. 조세심판원 사건번호부터 체계가 다르다(국세 `조심-2025-서-3910`,
+지방세 `조심2026지0895`). 그래서 합쳐 찾는 기능과 중복 제거는 만들지 않았다.
+국세 통합검색이 질문에서 지방세 세목을 보면 응답의 `localTax` 로 지방세 도구를 안내한다.
+표본이 작으므로 겹치는 문서가 전혀 없다는 증명은 아니다. 헌법재판소 결정처럼 양쪽이 따로
+수록할 수 있는 자료는 호출하는 쪽이 사건번호로 대조해야 한다.

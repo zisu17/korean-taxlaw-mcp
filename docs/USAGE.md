@@ -7,7 +7,12 @@
 | 구분 | 대표 세목 | 문서번호 예 |
 |---|---|---|
 | 국세 | 양도소득세, 법인세, 부가가치세, 소득세, 상속·증여세 | `서면-2026-법규재산-0119` |
-| 지방세 | 취득세, 등록면허세, 재산세, 자동차세, 주민세, 지방소득세 | `부동산세제과-1794(2026.6.9.)호` |
+| 지방세 | 취득세, 등록면허세, 재산세, 자동차세, 주민세, 지방소득세 | `부동산세제과-1794(2026.6.9.)호`, `서울세제-4822` |
+
+`search_taxlaw`와 `tax_research`는 국세청 자료만 찾습니다. 질문에 지방세 세목이 있으면 응답의
+`localTax`에 그 세목과 지방세 도구 이름을 적어 줍니다. 두 원천을 한 번에 합쳐 찾지는 않습니다.
+문서번호 체계가 달라 같은 문서가 양쪽에 함께 실린 경우를 찾지 못했기 때문입니다
+([조사 결과](INVESTIGATION.md)).
 
 ## 도구 선택
 
@@ -19,12 +24,16 @@
 | 검색 결과에서 선택한 국세 문서 본문 조회 | `get_tax_document` |
 | 기본통칙·집행기준·고시·훈령 검색 | `search_tax_guidance` |
 | 기본통칙·집행기준의 특정 조항 조회 | `get_tax_guidance` |
+| 고시·훈령의 발령 연혁과 시점별 발령본 | `get_tax_guidance(kind="notice"\|"directive", item_id=…)` |
+| 고시이자율·세율·가산세 요약표 | `get_tax_guidance(kind="summary_table", title="당좌대출")` |
 | 법령 서식·별표 검색 | `search_tax_forms` |
 | 국세 전체 영역 통합 검색 | `search_taxlaw` |
 | 질문과 관련된 근거를 층위별로 수집 | `tax_research` |
 | 인용한 문서번호·사건번호를 한 번에 원본과 대조 | `verify_tax_citations` |
 | 세법해석정비(삭제·유지 사례) 목록 검색 | `search_tax_interpretations(type="maintenance")` |
 | 지방세 유권해석 검색 | `search_local_tax_interpretations` |
+| 자치단체 질의회신 검색 | `search_local_tax_interpretations(type="local_gov")` |
+| 지방세 시가표준액 게시 자료 | `search_tax_guidance(kind="local_standard_price")` |
 | 지방세 심판·감사·법원·헌재 결정례 검색 | `search_local_tax_decisions` |
 | 지방세 문서번호로 본문 조회 | `lookup_local_tax_document` |
 
@@ -228,6 +237,87 @@ verify_tax_citations(text="서면-2021-법령해석법인-1922(2021.6.16.) 및 �
 - 조항 표지를 찾지 못하거나 PDF를 받지 못하면 본문 없이 `textUnavailableReason`에 사유를
   적고 `pdf.url`과 `pdfPage`만 줍니다. 옆 조항의 문장을 대신 내놓지 않습니다.
 
+## 고시·훈령·요약표·시가표준액
+
+네 자료 모두 `search_tax_guidance`로 목록을 찾고 `get_tax_guidance`로 한 건을 엽니다.
+`law_name`은 필요하지 않습니다.
+
+| kind | 목록에서 받는 식별자 | 한 건 조회가 주는 것 |
+|---|---|---|
+| `notice` · `directive` | `noticeId` | 발령 연혁(`history`), 고른 발령본(`revision`), 본문 또는 조문 목차, 첨부 주소 |
+| `summary_table` | `itemId`(예: `0107`) | 표 본문(`text`), 원천 갱신일(`lastModified`), 표 주소(`tableUrl`) |
+| `local_standard_price` | `itemId` | 게시글 본문, 첨부 파일명과 주소(`attachments`) |
+
+**고시·훈령**
+
+```text
+search_tax_guidance(kind="notice", query="현금영수증가맹점")
+get_tax_guidance(kind="notice", item_id="<noticeId>", revision_year="2019")
+get_tax_guidance(kind="directive", item_id="<noticeId>", number="제12조")
+```
+
+- `revision_year`에 연도나 날짜(`2019-04-16`)를 주면 그날까지 발령된 것 중 가장 최근 발령본을
+  고릅니다. 생략하면 최신 발령본입니다. 그 날짜 이전 발령본이 없으면 `NOT_FOUND`이고
+  가장 이른 발령일을 알려 줍니다.
+- 고시는 본문이 첨부 고시문에만 있는 경우가 많습니다(표본 14건 중 본문이 200자를 넘는 것은 4건).
+  이때는 `textNote`와 `attachment.url`을 주고 본문을 지어내지 않습니다.
+- 훈령은 길어서(법인세 사무처리규정 약 7만 자) 본문 대신 조문 목차(`articles`)와 전체 글자 수를
+  줍니다. `number`(`제12조`)나 `title`(조문 제목 일부)로 필요한 조문만 다시 조회하세요.
+- 같은 훈령·고시가 법제처 행정규칙에도 실려 있으면 그쪽이 조문 단위 조회와 신구 비교에
+  유리합니다. 이 서버는 국세청에만 있는 고시와 발령 연혁을 확인하는 용도입니다.
+
+**요약표**
+
+```text
+search_tax_guidance(kind="summary_table", query="이자율")
+get_tax_guidance(kind="summary_table", title="환급가산금")
+```
+
+- 고시이자율 10종, 공통 5종, 법인세·부가가치세·종합소득세·원천세 각 2종, 양도소득세 3종,
+  상속증여세 4종, 지방세 7종, 국제조세·기타 각 1종으로 모두 39종입니다.
+- 표의 한 행은 `칸 | 칸 | 칸` 한 줄로 옵니다. 긴 표는 `body_limit`에서 잘리고
+  `textTruncated: true`가 붙습니다. 이때는 `tableUrl`의 원문을 확인하세요.
+- 제목이 여러 표에 걸리면 첫 표를 주고 나머지를 `otherMatches`로 알립니다.
+- **법규가 아닙니다.** 국세청이 따로 고쳐 올리는 안내 자료라 개정이 늦게 반영될 수 있습니다.
+  `lastModified`와 표에 적힌 근거 조문을 korean-law-mcp로 대조하세요.
+
+**지방세 시가표준액**
+
+```text
+search_tax_guidance(kind="local_standard_price", query="2026년 일람표")
+get_tax_guidance(kind="local_standard_price", item_id="85753")
+```
+
+- 한국지방세연구원이 게시한 연도별 건축물·기타물건 시가표준액 조정기준, 일람표, 업무요령입니다.
+  수치는 첨부 파일(zip·pdf·hwp)에 있고 이 서버는 파일을 열지 않습니다. 파일명과 주소만 줍니다.
+- 시가표준액 **고시** 본문은 법제처 행정규칙에서 조회하세요. 여기서는 OLTA에만 있는
+  일람표·업무요령을 찾는 용도입니다.
+
+## 자치단체 질의회신
+
+시·도 세제과 등이 회신한 지방세 질의회신입니다. 행정안전부 유권해석과 화면도 검색 방식도
+달라 `type="local_gov"`로 따로 찾습니다. 기존 `type="all"`의 범위에는 들어가지 않습니다.
+
+```text
+search_local_tax_interpretations(type="local_gov", query="취득세 중과", tax_type="취득세")
+lookup_local_tax_document(document_number="서울세제-4822")
+```
+
+- **수록 범위는 1987년 2월부터 2021년 1월까지 3,666건입니다.** 그 뒤의 회신은 원천에 없습니다.
+  검색 응답의 `coverageNote`가 이 사실을 함께 알립니다. 최근 해석은 `type="mois"`에서 찾으세요.
+- 원천이 최신순만 지원합니다. `sort`를 주지 않아도 응답의 `sort`는 `latest`입니다.
+  세목은 하나만 고를 수 있고 둘 이상이면 `INVALID_INPUT`입니다.
+- 번호 조회는 부서명과 일련번호가 모두 같을 때만 일치로 봅니다. 원천은 `세제과-844`를 찾으면
+  `세제과-8440`도 함께 돌려주므로 서버가 걸러 냅니다. 나머지는 `similarDocuments`에만 남습니다.
+- 서로 다른 자치단체가 같은 부서명과 번호를 쓴 경우가 있습니다. 이때는
+  `AMBIGUOUS_DOCUMENT_NUMBER`와 후보를 돌려줍니다. `세제과-844(2021.1.18.)`처럼 시행일을
+  붙이거나 후보의 `kind`와 `documentId`로 다시 조회하세요.
+- `verify_tax_citations`도 같은 규칙으로 대조합니다. `서울세제`·`서울세무`로 시작하는 번호는
+  자치단체 회신부터 확인합니다.
+- 근거 유형은 `local_ruling`입니다. `authorityNote`에 적혀 있듯 행정안전부 유권해석보다 약한
+  근거이고 다른 자치단체나 법원을 구속하지 않습니다. 회신한 자치단체 이름은 원천에 없어
+  부서명(`서울세제`, `세제과` 등)으로만 짐작할 수 있습니다.
+
 ## tax_research 검색어
 
 - 질문 전체에서 긴 낱말을 우선해 최대 6개를 원래 어순으로 뽑습니다. 개수 제한으로 빠진
@@ -292,8 +382,8 @@ verify_tax_citations(text="서면-2021-법령해석법인-1922(2021.6.16.) 및 �
 | 값 | 의미 |
 |---|---|
 | `nts_ruling` | 국세청 해석례·예규 |
-| `local_ruling` | 행정안전부·법제처 지방세 유권해석 |
-| `nts_guidance` | 기본통칙·집행기준·고시·훈령 |
+| `local_ruling` | 행정안전부·법제처 지방세 유권해석, 자치단체 질의회신 |
+| `nts_guidance` | 기본통칙·집행기준·고시·훈령·요약표, 지방세 시가표준액 게시 자료 |
 | `adjudication` | 과세적부·이의신청·심사청구·심판청구·감사원 결정 |
 | `court_case` | 법원 판례·헌법재판소 결정 |
 
@@ -323,8 +413,9 @@ verify_tax_citations(text="서면-2021-법령해석법인-1922(2021.6.16.) 및 �
 - 법률·시행령·시행규칙 본문은 국가법령정보센터 기반의
   [chrisryugj/korean-law-mcp](https://github.com/chrisryugj/korean-law-mcp)에서 조회할 수 있습니다.
 - 일반 판례 전체가 아니라 원본 시스템에서 조세 자료로 분류한 문서를 조회합니다.
-- 원본이 본문을 제공하지 않는 일부 고시·훈령과 서식 파일은 메타데이터나 파일 식별자만
-  반환합니다. 세법집행기준은 PDF에서 조항 본문을 발췌하며, 발췌하지 못한 조항은 원문
+- 원본이 본문을 제공하지 않는 고시와 서식 파일은 발령 정보와 첨부 주소만 반환합니다.
+  지방세관계법 운영예규는 싣지 않습니다. 법제처 행정규칙 「지방세관계법 운영 예규」가
+  원본이므로 korean-law-mcp로 조회하세요. 세법집행기준은 PDF에서 조항 본문을 발췌하며, 발췌하지 못한 조항은 원문
   위치만 안내합니다.
 - 세법해석정비 목록은 국세청이 정비해 공개한 건만 담습니다. 법령 개정으로 효력을 잃었지만
   정비되지 않은 예규는 `not_listed`로 나옵니다.

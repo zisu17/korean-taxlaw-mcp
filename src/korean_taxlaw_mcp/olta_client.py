@@ -190,6 +190,13 @@ SOURCES: dict[str, Source] = {
         "/explainInfo/constitutionDcnDetail.do",
         "ordinance", "9060000", "9000000", "헌법재판소 결정례",
     ),
+    # 자치단체 질의회신은 통합검색 컬렉션에 없고 세목별검색 화면에만 있다(실측).
+    # 그 화면은 GET 이며 collection 자리에 자료 구분값(lawItem)을 쓴다.
+    "local_gov": Source(
+        "/itemInfo/taxItemInfoList.do",
+        "/explainInfo/authoInterpretationLocalDetail.do",
+        "80000", "10010000", "10000000", "자치단체 질의회신",
+    ),
 }
 
 #: 이전 이름 호환.
@@ -238,8 +245,26 @@ async def search_html(
         "pageIndex": "1",
     }
 
+    if kind == "local_gov":
+        # 실측: 한 번에 10건 고정, 세목은 하나만, 정렬은 일자뿐(0=최신순), 날짜는 YYYYMMDD.
+        params = {
+            "menuNo": src.menu_no,
+            "upperMenuId": src.upper_menu_id,
+            "pageIndex": str(max(0, offset) // 10 + 1),
+            "pageUnit": "10",
+            "taxNo": (tax_codes or [""])[0],
+            "lawItem": src.collection,
+            "srchWrd": query,
+            "sdate": "" if date_from == "1970.01.01" else date_from.replace(".", ""),
+            "edate": (date_to or "").replace(".", ""),
+            "taxItemInfoAlign": "0",
+        }
+
     async def run() -> str:
-        html = await _request("POST", src.list_path, data=form)
+        html = await (
+            _request("GET", src.list_path, params=params) if kind == "local_gov"
+            else _request("POST", src.list_path, data=form)
+        )
         if parse_total(html) > offset and not parse_rows(html):
             raise NtsError(ErrorCode.PARSE_ERROR, "지방세 검색 건수에 해당하는 목록 행을 읽지 못했습니다.")
         return html
@@ -291,6 +316,42 @@ def detail_url(kind: str, num: str, relationship_num: str | None = None) -> str:
     if kind == "court":
         params.update({"srchWrd": "", "menuNo": src.menu_no, "upperMenuId": src.upper_menu_id})
     return f"{OLTA_ORIGIN}{src.detail_path}?{urlencode(params)}"
+
+
+#: 시가표준액 게시판(전자정부 표준 게시판). 고시문·일람표·업무요령이 첨부로만 올라온다.
+STANDARD_PRICE_BOARD = {
+    "bbsId": "BBSMSTR_000000000214", "menuNo": "12090100", "upperMenuId": "12090000",
+}
+_BOARD_LIST = "/cop/bbs/selectBoardList.do"
+_BOARD_ARTICLE = "/cop/bbs/selectBoardArticle.do"
+
+
+async def board_list_html(page: int, *, ttl: float | None = None) -> str:
+    """시가표준액 게시판 목록 한 쪽(30건). 검색어 없이 전체를 받는다."""
+    params = {**STANDARD_PRICE_BOARD, "pageIndex": str(page), "pageUnit": "30"}
+
+    async def run() -> str:
+        return await _request("GET", _BOARD_LIST, params=params)
+
+    return await cache.wrap(f"olta:board:{page}", ttl, run) if ttl else await run()
+
+
+async def board_article_html(ntt_id: str, *, ttl: float | None = None) -> str:
+    params = {**STANDARD_PRICE_BOARD, "nttId": ntt_id}
+
+    async def run() -> str:
+        return await _request("GET", _BOARD_ARTICLE, params=params)
+
+    return await cache.wrap(f"olta:article:{ntt_id}", ttl, run) if ttl else await run()
+
+
+def board_article_url(ntt_id: str) -> str:
+    return f"{OLTA_ORIGIN}{_BOARD_ARTICLE}?{urlencode({**STANDARD_PRICE_BOARD, 'nttId': ntt_id})}"
+
+
+def board_file_url(file_id: str, file_sn: str) -> str:
+    """첨부 내려받기 주소. 화면의 `fn_egov_downFile` 이 여는 주소와 같다."""
+    return f"{OLTA_ORIGIN}/cmm/fms/FileDown.do?{urlencode({'atchFileId': file_id, 'fileSn': file_sn})}"
 
 
 def list_url(kind: str) -> str:
