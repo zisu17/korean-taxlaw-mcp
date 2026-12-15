@@ -5,7 +5,7 @@
 ![Python 3.11 이상](https://img.shields.io/badge/Python-3.11%2B-3776AB)
 [![MIT License](https://img.shields.io/badge/License-MIT-green)](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/LICENSE)
 
-한국 국세·지방세 예규, 판례 및 불복 결정례를 검색하고 원문을 조회하는 MCP 서버입니다.
+국세·지방세의 세법해석례(예규), 판례·불복 결정례, 기본통칙·집행기준 등을 검색하고 원문을 조회하는 MCP(Model Context Protocol) 서버입니다.
 
 국세청의 **국세법령정보시스템**과 한국지방세연구원의 **지방세 법령정보시스템**(OLTA)을 직접 조회하여 Claude Desktop, Codex 등 MCP 클라이언트에서 세무 조사와 의견서 작성에 필요한 근거 자료를 확인할 수 있습니다.
 
