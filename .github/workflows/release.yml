@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -27,15 +28,34 @@ jobs:
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           enable-cache: false
-      - name: Check release tag
+      - name: Check release tag and email identities
+        env:
+          RELEASE_EMAIL_SHA256: ${{ vars.RELEASE_EMAIL_SHA256 }}
         run: |
           python - <<'PY'
-          import os, tomllib
+          import hashlib, os, subprocess, tomllib
           from pathlib import Path
           version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
           tag = os.environ["GITHUB_REF_NAME"]
           if tag != f"v{version}":
               raise SystemExit(f"Expected v{version}, got {tag}")
+
+          def git(*args):
+              return subprocess.check_output(["git", *args]).strip()
+
+          ref = f"refs/tags/{tag}"
+          if git("rev-parse", ref + "^{commit}") != git("rev-parse", "HEAD"):
+              raise SystemExit("Tag does not match the checked-out commit")
+          expected = os.environ["RELEASE_EMAIL_SHA256"]
+          emails = {
+              "author": git("show", "-s", "--format=%ae", "HEAD"),
+              "committer": git("show", "-s", "--format=%ce", "HEAD"),
+          }
+          if git("cat-file", "-t", ref) == b"tag":
+              emails["tagger"] = git("for-each-ref", "--format=%(taggeremail:trim)", ref)
+          for role, email in emails.items():
+              if not email or hashlib.sha256(email).hexdigest() != expected:
+                  raise SystemExit(f"Unapproved {role} email or missing RELEASE_EMAIL_SHA256")
           PY
       - name: Build and smoke-test both distributions
         run: |

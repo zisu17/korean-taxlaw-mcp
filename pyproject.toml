@@ -1,7 +1,7 @@
 [project]
 name = "korean-taxlaw-mcp"
-version = "2.1.1"
-description = "한국 세법 자료 통합 조회 MCP 서버 — 국세청과 한국지방세연구원에서 국세·지방세 해석례와 판례 검색"
+version = "2.1.2"
+description = "한국 국세·지방세 예규, 판례 및 불복 결정례를 검색하고 원문을 조회하는 MCP 서버"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

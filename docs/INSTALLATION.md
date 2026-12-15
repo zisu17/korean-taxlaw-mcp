@@ -55,7 +55,7 @@ codex mcp add korean-taxlaw -- uvx korean-taxlaw-mcp
 
 ## 버전 관리와 제거
 
-- **버전 고정** · 2.1.1로 고정하려면 명령의 패키지 인수 또는 JSON의 args 안에 있는 패키지명을 `korean-taxlaw-mcp@2.1.1`로 지정합니다. 등록 이름은 그대로 둡니다.
+- **버전 고정** · 2.1.2로 고정하려면 명령의 패키지 인수 또는 JSON의 args 안에 있는 패키지명을 `korean-taxlaw-mcp@2.1.2`로 지정합니다. 등록 이름은 그대로 둡니다.
 - **최신판** · `uvx korean-taxlaw-mcp@latest --help`로 확인합니다. 실행할 때마다 최신판을 확인하려면 등록 인수도 `korean-taxlaw-mcp@latest`로 바꾸고 앱을 다시 엽니다. 고정 버전은 자동으로 바뀌지 않습니다.
 - **등록 해제** · `claude mcp remove --scope user korean-taxlaw` 또는 `codex mcp remove korean-taxlaw`를 실행합니다. JSON에서는 해당 서버 항목만 지웁니다. CLI 인수를 바꾸려면 등록 해제 후 수정한 명령으로 다시 추가합니다.
 
