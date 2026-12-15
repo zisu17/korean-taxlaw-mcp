@@ -14,40 +14,114 @@
 
 ## 빠른 시작
 
-[uv](https://docs.astral.sh/uv/getting-started/installation/) 설치 후 PyPI에 공개된 버전을 다음 명령으로 확인합니다.
+Claude나 ChatGPT의 Codex에서 세법 자료를 검색할 수 있도록 연결하는 방법입니다. 별도의 API 키나 국세청 계정은 필요하지 않습니다.
 
-```sh
-uvx korean-taxlaw-mcp --help
+### 방법 1. AI에게 설치 요청하기 (추천)
+
+[Claude Code](https://claude.com/product/claude-code) 또는 [ChatGPT 데스크톱 앱의 Codex](https://chatgpt.com/codex)에서 내 컴퓨터를 대상으로 작업하는 새 대화를 열고 아래 문장을 복사해 입력하세요.
+
+```text
+korean-taxlaw-mcp를 이 컴퓨터에 설치하고 현재 사용하는 앱에서 쓸 수 있도록 연결해 줘.
+
+패키지: https://pypi.org/project/korean-taxlaw-mcp/
+저장소: https://github.com/zisu17/korean-taxlaw-mcp
+
+uv가 없으면 운영체제에 맞게 설치하고, uvx korean-taxlaw-mcp로 실행하는
+로컬 MCP 서버(STDIO)를 korean-taxlaw라는 이름으로 등록해 줘.
+기존 MCP 설정은 유지하고, 필요한 설치 권한은 나에게 확인해 줘.
+설치가 끝나면 연결 여부를 확인하고, 재시작이 필요하면 방법을 알려줘.
 ```
 
-사용하는 클라이언트에 맞춰 한 줄만 실행하세요. 클라이언트가 필요할 때마다 서버를 STDIO로 시작합니다.
+일반 Claude 또는 ChatGPT 채팅에서는 내 컴퓨터에 프로그램을 설치하지 못할 수 있습니다. 설치 권한이 있는 로컬 작업 환경을 사용하거나 아래 방법으로 직접 연결하세요.
 
-**Claude Code** (사용자 범위)
+### 방법 2. 직접 연결하기
+
+**1. uv 설치하기**
+
+uv는 서버 실행에 필요한 Python과 패키지를 자동으로 준비해 주는 도구입니다. Python이나 Git을 따로 설치할 필요는 없습니다.
+
+- Windows: 시작 메뉴에서 **PowerShell**을 검색해 열고 다음 명령을 복사해 붙여 넣은 뒤 Enter를 누릅니다.
+
+  ```powershell
+  winget install --id=astral-sh.uv -e
+  ```
+
+- macOS: Spotlight에서 **터미널(Terminal)**을 검색해 열고 다음 명령을 실행합니다.
+
+  ```bash
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  ```
+
+설치 후 PowerShell 또는 터미널을 닫았다가 다시 열어 `uv --version`을 실행합니다. 버전 번호가 표시되면 설치가 완료된 것입니다. 명령이 실행되지 않으면 [uv 공식 설치 안내](https://docs.astral.sh/uv/getting-started/installation/)를 참고하세요.
+
+**2. 사용하는 앱에 연결하기**
+
+<details open>
+<summary><b>ChatGPT 데스크톱 앱의 Codex</b></summary>
+
+1. 앱에서 Codex를 열고 **Settings(설정) → MCP servers**로 이동합니다.
+2. **Add server(서버 추가)**를 선택하고 다음 값을 입력합니다.
+
+   | 항목 | 입력값 |
+   |---|---|
+   | Name (이름) | `korean-taxlaw` |
+   | Transport (연결 방식) | `STDIO` |
+   | Command (실행 명령) | `uvx` |
+   | Arguments (인수) | `korean-taxlaw-mcp` |
+
+3. 저장하고 앱에서 재시작을 요청하면 재시작합니다.
+
+</details>
+
+<details>
+<summary><b>Claude Desktop</b></summary>
+
+1. Claude Desktop을 열고 설정에서 **Desktop app → Extensions 옆 Manage → Local MCP servers → Edit config**를 찾습니다. 이전 버전에서는 **Settings → Developer → Edit Config**로 이동합니다.
+2. 열린 설정 파일을 백업한 뒤, 처음 연결하는 경우 아래 내용을 입력하고 저장합니다.
+
+   ```json
+   {
+     "mcpServers": {
+       "korean-taxlaw": {
+         "command": "uvx",
+         "args": ["korean-taxlaw-mcp"]
+       }
+     }
+   }
+   ```
+
+   이미 설정이 있다면 파일 전체를 덮어쓰지 말고 `mcpServers` 안에 `korean-taxlaw` 항목만 추가하세요.
+
+3. Claude Desktop을 완전히 종료한 뒤 다시 실행합니다.
+
+</details>
+
+<details>
+<summary><b>Claude Code / Codex CLI (터미널 사용자)</b></summary>
+
+사용하는 앱에 맞춰 터미널에서 한 줄을 실행합니다.
+
+Claude Code (모든 프로젝트에서 사용):
 
 ```sh
 claude mcp add --scope user --transport stdio korean-taxlaw -- uvx korean-taxlaw-mcp
 ```
 
-**Codex CLI**
+Codex CLI:
 
 ```sh
 codex mcp add korean-taxlaw -- uvx korean-taxlaw-mcp
 ```
 
-**Claude Desktop**에서는 설정 파일의 `mcpServers`에 다음 항목을 추가하고 앱을 재시작하세요.
+</details>
 
-```json
-{
-  "mcpServers": {
-    "korean-taxlaw": {
-      "command": "uvx",
-      "args": ["korean-taxlaw-mcp"]
-    }
-  }
-}
-```
+**3. 질문해 보기**
 
-[설치 가이드](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/INSTALLATION.md)에서 버전 고정, 소스 실행, 경로 문제 해결 방법을 확인하세요.
+연결한 앱에서 새 대화를 열고 다음과 같이 질문해 보세요.
+
+> korean-taxlaw MCP를 사용해서 공동상속주택과 양도소득세 관련 국세청 예규를 찾아줘. 문서번호와 원문 링크도 함께 알려줘.
+
+처음 연결할 때는 패키지를 내려받기 때문에 인터넷 연결이 필요합니다. 앱이 `uvx`를 찾지 못하거나 패키지 다운로드가 실패하면 [설치 가이드](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/INSTALLATION.md)에서 경로 설정과 대체 설치 방법을 확인하세요. 이미 등록된 서버가 있다면 중복 등록하지 않고 기존 설정을 수정하세요.
 
 ## 주요 기능
 
