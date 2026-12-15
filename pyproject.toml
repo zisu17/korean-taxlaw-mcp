@@ -1,10 +1,11 @@
 [project]
 name = "korean-taxlaw-mcp"
-version = "2.1.0"
-description = "한국 세법 자료 통합 조회 MCP 서버 — 현재 국세청 국세법령정보시스템 원본 조회 지원"
+version = "2.1.1"
+description = "한국 세법 자료 통합 조회 MCP 서버 — 국세청과 한국지방세연구원에서 국세·지방세 해석례와 판례 검색"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "korean-taxlaw-mcp" }]
 keywords = ["mcp", "국세", "지방세", "국세청", "국세법령정보시스템", "세법", "예규", "판례", "tax", "korea"]
 
@@ -20,6 +21,8 @@ dependencies = [
 ]
 
 [project.urls]
+Documentation = "https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/INSTALLATION.md"
+Issues = "https://github.com/zisu17/korean-taxlaw-mcp/issues"
 Repository = "https://github.com/zisu17/korean-taxlaw-mcp"
 
 [project.optional-dependencies]
@@ -29,8 +32,11 @@ dev = ["pytest>=8", "pytest-asyncio>=0.24", "respx>=0.22"]
 korean-taxlaw-mcp = "korean_taxlaw_mcp.__main__:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/korean_taxlaw_mcp", "/README.md", "/LICENSE", "/NOTICE", "/pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/korean_taxlaw_mcp"]

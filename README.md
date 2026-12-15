@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/zisu17/korean-taxlaw-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/zisu17/korean-taxlaw-mcp/actions/workflows/tests.yml)
 ![Python 3.11 이상](https://img.shields.io/badge/Python-3.11%2B-3776AB)
-[![MIT License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+[![MIT License](https://img.shields.io/badge/License-MIT-green)](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/LICENSE)
 
 국세·지방세의 세법해석례(예규), 판례·불복 결정례, 기본통칙·집행기준 등을 검색하고 원문을 조회하는 MCP(Model Context Protocol) 서버입니다.
 
@@ -11,6 +11,43 @@
 문서번호나 사건번호를 알고 있으면 정확히 일치하는 문서를 찾고, 번호를 모르면 세목·쟁점·기간으로 관련 자료를 검색합니다. 조회 결과에는 원천에서 제공하는 문서 식별 정보와 원문 주소를 포함하며, 국세 해석례는 국세청의 세법해석정비 목록과 대조할 수 있습니다.
 
 [주요 기능](#주요-기능) · [조회 가능한 자료](#조회-가능한-자료) · [빠른 시작](#빠른-시작) · [MCP 도구](#mcp-도구) · [토큰 효율성](#토큰-효율성)
+
+## 빠른 시작
+
+[uv](https://docs.astral.sh/uv/getting-started/installation/) 설치 후 PyPI에 공개된 버전을 다음 명령으로 확인합니다.
+
+```sh
+uvx korean-taxlaw-mcp --help
+```
+
+사용하는 클라이언트에 맞춰 한 줄만 실행하세요. 클라이언트가 필요할 때마다 서버를 STDIO로 시작합니다.
+
+**Claude Code** (사용자 범위)
+
+```sh
+claude mcp add --scope user --transport stdio korean-taxlaw -- uvx korean-taxlaw-mcp
+```
+
+**Codex CLI**
+
+```sh
+codex mcp add korean-taxlaw -- uvx korean-taxlaw-mcp
+```
+
+**Claude Desktop**에서는 설정 파일의 `mcpServers`에 다음 항목을 추가하고 앱을 재시작하세요.
+
+```json
+{
+  "mcpServers": {
+    "korean-taxlaw": {
+      "command": "uvx",
+      "args": ["korean-taxlaw-mcp"]
+    }
+  }
+}
+```
+
+[설치 가이드](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/INSTALLATION.md)에서 버전 고정, 소스 실행, 경로 문제 해결 방법을 확인하세요.
 
 ## 주요 기능
 
@@ -61,7 +98,7 @@
 
 지방세 자료의 직접 조회 대상은 행정안전부 홈페이지가 아니라 한국지방세연구원의 OLTA입니다. 행정안전부와 법제처는 OLTA에 수록된 유권해석의 생산 기관입니다.
 
-지방세관계법 운영예규와 시가표준액 고시의 본문은 싣지 않습니다. 법제처 행정규칙이 원본이고 OLTA 수록본은 개정 전 내용이 남아 있기 때문입니다. [함께 쓰는 서버와의 역할 분담](docs/OVERLAP.md)을 참고하세요.
+지방세관계법 운영예규와 시가표준액 고시의 본문은 싣지 않습니다. 법제처 행정규칙이 원본이고 OLTA 수록본은 개정 전 내용이 남아 있기 때문입니다. [함께 쓰는 서버와의 역할 분담](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/OVERLAP.md)을 참고하세요.
 
 ## 조회 방식
 
@@ -107,7 +144,7 @@ MCP 서버는 세법 자료의 검색·식별·구조화에 집중하며 범용 
 
 후보를 고른 뒤에는 “재산세과-164의 사실관계와 회신만 원문 링크와 함께 보여줘”라고 요청할 수 있습니다.
 
-두 표는 2026년 12월 15일 [벤치마크](docs/MCP_EFFICIENCY.md)에 사용한 실제 조회 결과 중 일부를 정리한 예시입니다.
+두 표는 2026년 12월 15일 [벤치마크](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/MCP_EFFICIENCY.md)에 사용한 실제 조회 결과 중 일부를 정리한 예시입니다.
 
 ### 지방세와 집행기준 조회하기
 
@@ -117,50 +154,6 @@ MCP 서버는 세법 자료의 검색·식별·구조화에 집중하며 범용 
 - “서울세제-4822 회신 내용과 원문 링크를 보여줘.”
 - “부당행위계산부인 당좌대출 이자율이 언제 얼마였는지 표로 보여줘.”
 - “현금영수증가맹점이 지켜야 할 사항 고시의 2019년 발령본을 찾아줘.”
-
-## 빠른 시작
-
-사용하는 앱의 설치 요청문을 펼쳐 새 대화에 붙여 넣으세요. 앱에서 로컬 파일과 터미널을 사용할 수 있어야 합니다.
-
-<details>
-<summary>Claude Desktop 설치 요청문</summary>
-
-```text
-korean-taxlaw-mcp를 이 컴퓨터에 로컬 MCP로 설치해줘.
-
-현재 사용 중인 Claude Desktop 앱의 로컬 STDIO MCP 서버로 등록하고
-이름은 korean-taxlaw로 지정해줘.
-
-저장소: https://github.com/zisu17/korean-taxlaw-mcp
-
-uv가 없으면 먼저 설치해. 그런 다음 uv tool로 패키지를 설치하고 실행 파일의 절대경로를
-찾아 Claude Desktop 설정에 넣어줘. 기존 MCP 설정은 그대로 두고 끝나면 앱 재시작 방법을
-알려준 뒤 연결도 확인해줘.
-```
-
-</details>
-
-<details>
-<summary>ChatGPT 데스크톱 앱의 Codex 설치 요청문</summary>
-
-```text
-korean-taxlaw-mcp를 이 컴퓨터에 로컬 MCP로 설치해줘.
-
-현재 사용 중인 ChatGPT 데스크톱 앱의 Codex에서 쓸 로컬 STDIO MCP 서버로
-등록하고 이름은 korean-taxlaw로 지정해줘.
-
-저장소: https://github.com/zisu17/korean-taxlaw-mcp
-
-uv가 없으면 먼저 설치해. 그런 다음 uv tool로 패키지를 설치하고 실행 파일의 절대경로를
-찾아 ChatGPT 데스크톱 앱의 Codex MCP 설정에 넣어줘. 기존 MCP 설정은 그대로 두고
-끝나면 앱 재시작 방법을 알려준 뒤 연결도 확인해줘.
-```
-
-</details>
-
-직접 설정하려면 [설치 가이드](docs/INSTALLATION.md)를 참고하세요. 앱을 재시작한 뒤 새 대화에서 다음과 같이 연결을 확인할 수 있습니다.
-
-> korean-taxlaw로 서면-2026-법규재산-0119의 문서 제목과 원문 링크를 찾아줘.
 
 ## MCP 도구
 
@@ -182,7 +175,7 @@ uv가 없으면 먼저 설치해. 그런 다음 uv tool로 패키지를 설치�
 | 지방세 | `search_local_tax_decisions` | 지방세 판례·결정례 검색 |
 | 지방세 | `lookup_local_tax_document` | 문서번호·사건번호 또는 문서 ID로 상세 조회 |
 
-도구별 검색 조건과 응답 형식, 오류 처리 방식은 [사용 가이드](docs/USAGE.md)를 참고하세요.
+도구별 검색 조건과 응답 형식, 오류 처리 방식은 [사용 가이드](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/USAGE.md)를 참고하세요.
 
 ## 토큰 효율성
 
@@ -203,7 +196,7 @@ uv가 없으면 먼저 설치해. 그런 다음 uv tool로 패키지를 설치�
 기존 호출 인수를 그대로 쓰면 합계는 17,050토큰입니다. 모델 추론과 최종 답변 생성은 측정에서 제외했습니다.
 자치단체 질의회신·요약표·고시 연혁·시가표준액을 더하면서 도구는 늘리지 않았습니다. 도구 목록은 4,893토큰에서 5,063토큰으로 170토큰 늘었고 위 6개 질문의 응답과 요청 수는 그대로입니다.
 
-[질문별 결과와 측정 방법](docs/MCP_EFFICIENCY.md) · [선택 조회 방법](docs/USAGE.md)
+[질문별 결과와 측정 방법](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/MCP_EFFICIENCY.md) · [선택 조회 방법](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/USAGE.md)
 
 ## 알아두기
 
@@ -224,13 +217,13 @@ uv가 없으면 먼저 설치해. 그런 다음 uv tool로 패키지를 설치�
 
 ## 문서
 
-- [사용 가이드](docs/USAGE.md) — 도구 선택, 문서번호 조회, 응답과 오류 해석
-- [도구 설계와 성능 측정](docs/MCP_EFFICIENCY.md) — 세무 질문별 토큰 수, 원천 요청 수와 재현 방법
-- [설정 가이드](docs/CONFIGURATION.md) — 요청 보호, 캐시, 환경변수
-- [설치 가이드](docs/INSTALLATION.md) — 운영체제·클라이언트별 설치와 문제 해결
-- [개발 가이드](docs/DEVELOPMENT.md) — 개발 환경과 테스트
-- [지원 범위 조사](docs/INVESTIGATION.md) — 원본 시스템 분석과 지원·미지원 데이터
+- [사용 가이드](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/USAGE.md) — 도구 선택, 문서번호 조회, 응답과 오류 해석
+- [도구 설계와 성능 측정](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/MCP_EFFICIENCY.md) — 세무 질문별 토큰 수, 원천 요청 수와 재현 방법
+- [설정 가이드](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/CONFIGURATION.md) — 요청 보호, 캐시, 환경변수
+- [설치 가이드](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/INSTALLATION.md) — 운영체제·클라이언트별 설치와 문제 해결
+- [개발 가이드](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/DEVELOPMENT.md) — 개발 환경과 테스트
+- [지원 범위 조사](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/docs/INVESTIGATION.md) — 원본 시스템 분석과 지원·미지원 데이터
 
 ## 라이선스
 
-MIT License. 데이터 출처 고지는 [`NOTICE`](NOTICE)를 참고하세요.
+MIT License. 데이터 출처 고지는 [`NOTICE`](https://github.com/zisu17/korean-taxlaw-mcp/blob/main/NOTICE)를 참고하세요.

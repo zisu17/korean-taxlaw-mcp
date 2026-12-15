@@ -1,46 +1,44 @@
-# 상세 설치 및 연결 가이드
+# 설치 및 연결 가이드
 
-README의 빠른 시작으로 해결되지 않거나 직접 설정하려는 사용자를 위한 문서입니다.
-이 서버는 데스크톱 앱에서 로컬 STDIO MCP로 실행합니다.
+## 1. PyPI에서 uvx로 실행하기
 
-## 1. 데스크톱 앱에 설치 요청하기
+[uv](https://docs.astral.sh/uv/getting-started/installation/) 설치 후 PyPI에 공개된 버전을 다음 명령으로 확인합니다.
 
-설치와 설정을 직접 하지 않아도 됩니다. 사용하는 앱에서 새 대화를 열고 아래 요청문을
-붙여 넣으세요.
-
-### Claude Desktop
-
-Claude Desktop 대화창에 다음 요청문을 입력합니다.
-
-```text
-korean-taxlaw-mcp를 이 컴퓨터에 로컬 MCP로 설치해줘.
-
-현재 사용 중인 Claude Desktop 앱의 로컬 STDIO MCP 서버로 등록하고,
-이름은 korean-taxlaw로 지정해줘.
-
-저장소: https://github.com/zisu17/korean-taxlaw-mcp
-
-uv가 없으면 먼저 설치해. 그런 다음 uv tool로 패키지를 설치하고 실행 파일의 절대경로를
-찾아 Claude Desktop 설정에 넣어줘. 기존 MCP 설정은 그대로 두고, 끝나면 앱 재시작 방법을
-알려준 뒤 연결도 확인해줘.
+```sh
+uvx korean-taxlaw-mcp --help
 ```
 
-### ChatGPT 데스크톱 앱의 Codex
+사용하는 클라이언트에 맞춰 한 줄만 실행하세요. 클라이언트가 필요할 때마다 서버를 STDIO로 시작합니다.
 
-ChatGPT 데스크톱 앱의 Codex 대화창에 다음 요청문을 입력합니다.
+**Claude Code** (사용자 범위)
 
-```text
-korean-taxlaw-mcp를 이 컴퓨터에 로컬 MCP로 설치해줘.
-
-현재 사용 중인 ChatGPT 데스크톱 앱의 Codex에서 쓸 로컬 STDIO MCP 서버로
-등록하고, 이름은 korean-taxlaw로 지정해줘.
-
-저장소: https://github.com/zisu17/korean-taxlaw-mcp
-
-uv가 없으면 먼저 설치해. 그런 다음 uv tool로 패키지를 설치하고 실행 파일의 절대경로를
-찾아 ChatGPT 데스크톱 앱의 Codex MCP 설정에 넣어줘. 기존 MCP 설정은 그대로 두고,
-끝나면 앱 재시작 방법을 알려준 뒤 연결도 확인해줘.
+```sh
+claude mcp add --scope user --transport stdio korean-taxlaw -- uvx korean-taxlaw-mcp
 ```
+
+**Codex CLI**
+
+```sh
+codex mcp add korean-taxlaw -- uvx korean-taxlaw-mcp
+```
+
+**Claude Desktop**에서는 설정 파일의 `mcpServers`에 다음 항목을 추가하고 앱을 재시작하세요.
+
+```json
+{
+  "mcpServers": {
+    "korean-taxlaw": {
+      "command": "uvx",
+      "args": ["korean-taxlaw-mcp"]
+    }
+  }
+}
+```
+
+- 최초 공개 전에는 5절의 소스 실행 방법을 사용하세요. 최초 다운로드에는 인터넷 연결이 필요합니다.
+- 등록 후 `claude mcp list` 또는 `codex mcp list`로 확인하세요. 기존에 같은 이름으로 등록했다면 해당 설정을 수정하세요.
+- 앱이 uvx를 찾지 못하면 macOS/Linux의 `command -v uvx` 또는 Windows의 `where.exe uvx`로 확인한 절대경로를 command에 넣으세요.
+- 특정 공개 버전으로 고정하려면 패키지 인수를 `korean-taxlaw-mcp@2.1.1`처럼 지정하세요. 최신판으로 갱신하려면 `uvx korean-taxlaw-mcp@latest --help`를 실행하고 클라이언트를 다시 시작하세요.
 
 ## 2. uv tool로 직접 설치하기
 
@@ -76,7 +74,7 @@ uv --version
 ### korean-taxlaw-mcp 설치
 
 ```bash
-uv tool install git+https://github.com/zisu17/korean-taxlaw-mcp.git
+uv tool install korean-taxlaw-mcp
 ```
 
 동작 확인:
@@ -198,11 +196,9 @@ MCP 서버 추가 화면에서 같은 값을 입력합니다.
 uv를 사용할 수 없는 경우 Python 3.11 이상을 직접 설치한 뒤 사용합니다.
 
 ```bash
-git clone https://github.com/zisu17/korean-taxlaw-mcp.git
-cd korean-taxlaw-mcp
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .
+python -m pip install korean-taxlaw-mcp
 python -m korean_taxlaw_mcp --help
 ```
 

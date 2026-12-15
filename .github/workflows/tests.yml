@@ -1,6 +1,7 @@
 name: Tests
 
 on:
+  workflow_call:
   pull_request:
   push:
     branches: [main]
@@ -22,6 +23,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
