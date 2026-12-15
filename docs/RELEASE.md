@@ -22,7 +22,7 @@ API 토큰이나 GitHub Secret은 필요 없습니다. [PyPI Trusted Publishing 
 
 ## 공개를 결정한 후
 
-1. 미공개 버전을 pyproject.toml에 지정합니다. 버전을 변경했다면 `uv lock`으로 uv.lock도 갱신합니다. 테스트에 필요한 fixture까지 커밋에 포함됐는지 확인합니다.
+1. 기존 태그와 겹치지 않는 미공개 버전을 pyproject.toml, src/korean_taxlaw_mcp/__init__.py, manifest.json에 지정합니다. 버전을 변경했다면 `uv lock`으로 uv.lock도 갱신합니다. 테스트에 필요한 fixture까지 커밋에 포함됐는지 확인합니다.
 2. 검토한 커밋에 버전 앞에 v를 붙인 태그를 만들고 해당 태그만 origin으로 푸시합니다. 예를 들어 2.1.1이면 `v2.1.1`입니다. 브랜치 푸시만으로는 배포되지 않습니다.
-3. [Actions](https://github.com/zisu17/korean-taxlaw-mcp/actions/workflows/release.yml)에서 Python 3.11·3.13 오프라인 테스트, 태그 검사, 빌드와 두 설치본의 STDIO 검증 결과를 확인합니다. distributions 아티팩트와 커밋을 확인하고 공개할 때만 Review deployments에서 승인합니다.
+3. [Actions](https://github.com/zisu17/korean-taxlaw-mcp/actions/workflows/release.yml)에서 Python 3.11·3.13 오프라인 테스트, 태그 검사, 빌드와 wheel과 sdist 각각의 직접 실행 및 uvx STDIO 검증 결과를 확인합니다. distributions 아티팩트와 커밋을 확인하고 공개할 때만 Review deployments에서 승인합니다.
 4. 배포 후 `uvx korean-taxlaw-mcp@2.1.1 --help`에서 버전을 실제 공개 버전으로 바꿔 확인합니다.
