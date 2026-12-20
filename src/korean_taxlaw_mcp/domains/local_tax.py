@@ -214,6 +214,8 @@ async def search_local_documents(
             )
             count = parse_total(html)
             page_rows = parse_rows(html)
+            if count == 0 and page_rows:
+                raise NtsError(ErrorCode.PARSE_ERROR, "지방세 총 건수와 목록이 일치하지 않습니다.")
             if count > next_offset and not page_rows:
                 raise NtsError(ErrorCode.PARSE_ERROR, "지방세 목록 페이지를 읽지 못했습니다.")
             rows.extend(page_rows)
