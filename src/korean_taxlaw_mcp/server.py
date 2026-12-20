@@ -1235,6 +1235,7 @@ async def search_local_tax_interpretations(
                 "'검색어1|검색어2' 로 OR 검색을 할 수 있습니다.",
                 *([f"인식하지 못한 세목: {', '.join(unresolved)}"] if unresolved else []),
             ],
+            **({"emptyConfirmed": True} if result["total"] == 0 and page == 1 and not unresolved else {}),
         )
     payload: dict[str, Any] = {"taxLevel": "local", "domain": "interpretation", **result}
     if type == "local_gov":
@@ -1285,6 +1286,7 @@ async def search_local_tax_decisions(
                 "키워드를 줄이거나 '검색어1|검색어2' 로 OR 검색을 시도하세요.",
                 *([f"인식하지 못한 세목: {', '.join(unresolved)}"] if unresolved else []),
             ],
+            **({"emptyConfirmed": True} if result["total"] == 0 and page == 1 and not unresolved else {}),
         )
     payload: dict[str, Any] = {"taxLevel": "local", "domain": "decision", **result}
     if unresolved:
